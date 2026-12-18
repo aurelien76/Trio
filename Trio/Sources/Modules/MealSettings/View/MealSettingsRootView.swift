@@ -22,6 +22,9 @@ extension MealSettings {
 
         var body: some View {
             List {
+                Section(header: Text("Estimation des glucides par photo")) {
+                    NavigationLink("Réglages IA") { CarbAISettingsView() }
+                }
                 Section(
                     header: Text("Limits per Entry"),
                     content: {
