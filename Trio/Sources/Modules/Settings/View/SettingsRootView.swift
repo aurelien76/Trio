@@ -269,6 +269,11 @@ extension Settings {
                         dosingModeDisabled = !state.hasCgmAndPump()
                     }
 
+                    Section {
+                        IAQuotaBar()
+                    }
+                    .listRowBackground(Color.chart)
+
                     Section(
                         header: Text("Trio Configuration"),
                         content: {
@@ -277,6 +282,13 @@ extension Settings {
                             }
                         }
                     )
+                    .listRowBackground(Color.chart)
+
+                    Section(header: Text("Assistant IA")) {
+                        NavigationLink(destination: IAPlusMenuView()) {
+                            Label("Trio IA+", systemImage: "sparkles")
+                        }
+                    }
                     .listRowBackground(Color.chart)
 
                     Section(
