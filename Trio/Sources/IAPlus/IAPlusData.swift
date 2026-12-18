@@ -303,7 +303,7 @@ extension CarbAIService {
         req.setValue("application/json", forHTTPHeaderField: "content-type")
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await IANet.perform(req, provider: p)
         if let http = resp as? HTTPURLResponse {
             if http.statusCode == 200 { IAUsage.record(p) } else if http.statusCode == 429 { IAUsage.markExhausted(p) }
         }
@@ -319,5 +319,47 @@ extension CarbAIService {
         }
         let msg = (json?["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any]
         return msg?["content"] as? String ?? ""
+    }
+}
+
+
+/// Envoi avec nouvelles tentatives quand le serveur de l'IA est surchargé (erreurs 500, 502, 503, 504),
+/// puis bascule sur le modèle de secours s'il est réglé.
+enum IANet {
+    static func fallbackModel(_ p: CarbAIProvider) -> String {
+        UserDefaults.standard.string(forKey: "carbAI.fallback.\(p.rawValue)") ?? (p == .gemini ? "gemini-2.5-flash-lite" : "")
+    }
+
+    static func setFallbackModel(_ v: String, _ p: CarbAIProvider) {
+        UserDefaults.standard.set(v, forKey: "carbAI.fallback.\(p.rawValue)")
+    }
+
+    static func perform(_ req: URLRequest, provider p: CarbAIProvider) async throws -> (Data, URLResponse) {
+        let busy: Set<Int> = [500, 502, 503, 504, 529]
+        var last: (Data, URLResponse)?
+        for delay in [0.0, 2.0, 5.0] {
+            if delay > 0 { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+            let r = try await URLSession.shared.data(for: req)
+            last = r
+            guard let http = r.1 as? HTTPURLResponse, busy.contains(http.statusCode) else { return r }
+        }
+        let fb = fallbackModel(p)
+        if !fb.isEmpty, let body = req.httpBody,
+           var json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+           (json["model"] as? String) != fb
+        {
+            json["model"] = fb
+            var r2 = req
+            r2.httpBody = try JSONSerialization.data(withJSONObject: json)
+            let r = try await URLSession.shared.data(for: r2)
+            if let http = r.1 as? HTTPURLResponse, !busy.contains(http.statusCode) { return r }
+            last = r
+        }
+        if let l = last, let http = l.1 as? HTTPURLResponse, busy.contains(http.statusCode) {
+            throw NSError(domain: "IA", code: http.statusCode, userInfo: [
+                NSLocalizedDescriptionKey: "Le serveur de l'IA est surchargé (erreur \(http.statusCode)), même après 3 essais\(fb.isEmpty ? "" : " et le modèle de secours"). Réessaie dans quelques minutes ou choisis un autre modèle dans Réglages IA."
+            ])
+        }
+        return try await URLSession.shared.data(for: req)
     }
 }

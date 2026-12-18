@@ -1,5 +1,6 @@
 import Charts
 import Foundation
+import PDFKit
 import SwiftUI
 import UIKit
 
@@ -251,6 +252,7 @@ struct IAReportView: View {
     @State private var url: URL?
     @State private var building = false
     @State private var errorText: String?
+    @State private var showPDF = false
 
     var body: some View {
         Form {
@@ -279,6 +281,7 @@ struct IAReportView: View {
                     HStack { Text("Générer le bilan PDF"); Spacer(); if building { ProgressView() } }
                 }.disabled(building)
                 if let url {
+                    Button { showPDF = true } label: { Label("Ouvrir le bilan", systemImage: "doc.text.magnifyingglass") }
                     ShareLink(item: url) { Label("Envoyer ou enregistrer le PDF", systemImage: "square.and.arrow.up") }
                 }
                 if let errorText { Text(errorText).font(.footnote).foregroundStyle(.red) }
@@ -287,6 +290,20 @@ struct IAReportView: View {
             }
         }
         .navigationTitle("Bilan")
+        .sheet(isPresented: $showPDF) {
+            if let url {
+                NavigationStack {
+                    IAPDFView(url: url)
+                        .ignoresSafeArea(edges: .bottom)
+                        .navigationTitle("Bilan")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) { Button("Fermer") { showPDF = false } }
+                            ToolbarItem(placement: .primaryAction) { ShareLink(item: url) { Image(systemName: "square.and.arrow.up") } }
+                        }
+                }
+            }
+        }
     }
 
     @MainActor private func build() async {
@@ -537,5 +554,22 @@ enum IAReportBuilder {
             Text(label).font(.system(size: 8)).foregroundStyle(.gray)
             Text(value).font(.system(size: 14, weight: .semibold))
         }
+    }
+}
+
+
+struct IAPDFView: UIViewRepresentable {
+    let url: URL
+
+    func makeUIView(context _: Context) -> PDFView {
+        let v = PDFView()
+        v.autoScales = true
+        v.displayMode = .singlePageContinuous
+        v.document = PDFDocument(url: url)
+        return v
+    }
+
+    func updateUIView(_ v: PDFView, context _: Context) {
+        if v.document?.documentURL != url { v.document = PDFDocument(url: url) }
     }
 }

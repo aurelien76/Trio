@@ -129,6 +129,7 @@ extension Notification.Name {
     init() {
         TrioLogger.install(AppLogStore.shared)
         FileProtectionFixer.fixFlagFileProtectionForPropertyPersistentFlags() // TODO: ‼️ REMOVE ME BEFORE PUBLIC BETA / RELEASE
+        IAPlusBoot.start() // Trio IA+ (branche perso photo-glucides)
 
         let notificationCenter = Foundation.NotificationCenter.default
         notificationCenter.addObserver(

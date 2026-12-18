@@ -161,7 +161,7 @@ enum CarbAIService {
         req.setValue("application/json", forHTTPHeaderField: "content-type")
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await IANet.perform(req, provider: p)
         if let http = resp as? HTTPURLResponse {
             if http.statusCode == 200 { IAUsage.record(p) } else if http.statusCode == 429 { IAUsage.markExhausted(p) }
         }
@@ -226,6 +226,7 @@ struct CarbAISettingsView: View {
     @State private var key = ""
     @State private var testResult: String?
     @State private var testing = false
+    @State private var fallback = ""
     @State private var doseEnabled = InsulinAISettings.enabled
     @State private var dosePct = InsulinAISettings.maxPercent
     @State private var doseNotes = InsulinAISettings.userNotes
@@ -244,6 +245,8 @@ struct CarbAISettingsView: View {
                 TextField("Adresse", text: $url)
                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                 TextField("Modèle", text: $model)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                TextField("Modèle de secours si surchargé (facultatif)", text: $fallback)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 if provider.needsKey {
                     SecureField("Clé API", text: $key)
@@ -303,6 +306,7 @@ struct CarbAISettingsView: View {
     private func load() {
         url = CarbAISettings.url(provider)
         model = CarbAISettings.model(provider)
+        fallback = IANet.fallbackModel(provider)
         key = CarbAISettings.key(provider)
         testResult = nil
     }
@@ -311,6 +315,7 @@ struct CarbAISettingsView: View {
         CarbAISettings.provider = provider
         CarbAISettings.setURL(url, provider)
         CarbAISettings.setModel(model, provider)
+        IANet.setFallbackModel(fallback, provider)
         if provider.needsKey { CarbAISettings.setKey(key, provider) }
     }
 }
