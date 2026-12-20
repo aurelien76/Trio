@@ -94,13 +94,30 @@ struct IADataset {
         return b.value
     }
 
-    func glucose(from a: Date, to b: Date) -> [IAGlucose] { glucose.filter { $0.date >= a && $0.date < b } }
-    func carbs(from a: Date, to b: Date) -> [IACarb] { carbs.filter { $0.date >= a && $0.date < b } }
-    func boluses(from a: Date, to b: Date) -> [IABolus] { boluses.filter { $0.date >= a && $0.date < b } }
-    func loops(from a: Date, to b: Date) -> [IALoop] { loops.filter { $0.date >= a && $0.date < b } }
+    // Les listes sont triées par date : recherche dichotomique au lieu de parcourir tout l'historique
+    // (l'analyse fait des milliers de recherches, c'est ce qui économise le plus de batterie).
+    private static func lower<T>(_ arr: [T], _ d: Date, _ key: (T) -> Date) -> Int {
+        var lo = 0, hi = arr.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if key(arr[mid]) < d { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
+    }
+
+    private static func slice<T>(_ arr: [T], _ a: Date, _ b: Date, _ key: (T) -> Date) -> [T] {
+        guard b > a, !arr.isEmpty else { return [] }
+        let i = lower(arr, a, key), j = lower(arr, b, key)
+        return i < j ? Array(arr[i ..< j]) : []
+    }
+
+    func glucose(from a: Date, to b: Date) -> [IAGlucose] { Self.slice(glucose, a, b) { $0.date } }
+    func carbs(from a: Date, to b: Date) -> [IACarb] { Self.slice(carbs, a, b) { $0.date } }
+    func boluses(from a: Date, to b: Date) -> [IABolus] { Self.slice(boluses, a, b) { $0.date } }
+    func loops(from a: Date, to b: Date) -> [IALoop] { Self.slice(loops, a, b) { $0.date } }
 
     func iob(near d: Date) -> Double? {
-        loops.filter { abs($0.date.timeIntervalSince(d)) < 6 * 60 }
+        loops(from: d.addingTimeInterval(-6 * 60), to: d.addingTimeInterval(6 * 60))
             .min(by: { abs($0.date.timeIntervalSince(d)) < abs($1.date.timeIntervalSince(d)) })?.iob
     }
 

@@ -24,12 +24,17 @@ struct IAChartWindowReporter: ViewModifier {
     let visible: TimeInterval
     let width: CGFloat
 
+    @State private var ask = IAChartAsk.shared
+
+    // Ne recopie la fenêtre de la courbe que quand le chat IA est ouvert :
+    // sinon chaque défilement de la courbe redessinerait aussi les calques IA (saccades).
     func body(content: Content) -> some View {
         content
             .onAppear { update() }
-            .onChange(of: scroll) { update() }
-            .onChange(of: visible) { update() }
+            .onChange(of: scroll) { if ask.active { update() } }
+            .onChange(of: visible) { if ask.active { update() } }
             .onChange(of: width) { update() }
+            .onChange(of: ask.active) { if ask.active { update() } }
     }
 
     private func update() {

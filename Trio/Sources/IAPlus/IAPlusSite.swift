@@ -2,6 +2,7 @@ import Charts
 import CoreData
 import Foundation
 import SwiftUI
+import UIKit
 import UserNotifications
 
 // Trio IA+ : usure du site, alerte unique par site, et démarrage des tâches de fond
@@ -124,6 +125,7 @@ enum IASiteGauge {
     private static let key = "iaplus.siteGauge"
     private static var running = false
     static let defaultStartupH = 10.0
+    private static var cachedStartup: (at: Date, value: IASiteStartup)?
 
     static var last: IASiteGaugeResult? {
         get {
@@ -226,8 +228,16 @@ enum IASiteGauge {
     @discardableResult static func refresh() async -> IASiteGaugeResult {
         running = true
         defer { running = false }
-        let ds = await IAData.load(days: 30)
         let now = Date()
+        // Apprentissage du démarrage (30 jours) gardé 24 h ; le calcul courant ne lit que 8 jours
+        let st: IASiteStartup
+        if let c = cachedStartup, now.timeIntervalSince(c.at) < 24 * 3600 {
+            st = c.value
+        } else {
+            st = learnStartup(await IAData.load(days: 30), now: now)
+            cachedStartup = (now, st)
+        }
+        let ds = await IAData.load(days: 8)
         let lifeH: Double = {
             if let sd = IAAnalysisSettings.last?.siteDays, let d1 = sd.first?.loopRatio,
                let worn = sd.first(where: { $0.day > 1 && $0.loopRatio > d1 * 1.15 })
@@ -238,11 +248,10 @@ enum IASiteGauge {
         }()
         guard let site = ds.siteChanges.last else {
             let r = IASiteGaugeResult(score: nil, site: nil, source: "inconnu", ageH: 0, lifeH: lifeH, needRise: nil, cvRecent: nil,
-                                      cvDay1: nil, computedAt: now, lines: ["Aucun changement de site connu sur 30 jours."])
+                                      cvDay1: nil, computedAt: now, lines: ["Aucun changement de site connu sur 8 jours."])
             last = r
             return r
         }
-        let st = learnStartup(ds, now: now)
         let fromPump = ds.pumpSiteChanges.contains { abs($0.timeIntervalSince(site)) < 6 * 3600 }
         let source = fromPump ? "amorçage de canule par la pompe" : "noté à la main"
         let ageH = now.timeIntervalSince(site) / 3600
@@ -257,7 +266,7 @@ enum IASiteGauge {
             let h = Int(now.timeIntervalSince(pp) / 3600)
             lines.append("Âge de la canule selon la pompe (dernier amorçage) : \(h / 24) j \(h % 24) h.")
         } else {
-            lines.append("Aucun amorçage de canule vu dans l'historique de la pompe sur 30 jours.")
+            lines.append("Aucun amorçage de canule vu dans l'historique de la pompe sur 8 jours.")
         }
         if st.sites >= 2 {
             var t = String(format: "Démarrage habituel appris sur %d sites : %.0f h", st.sites, st.hours)
@@ -374,7 +383,7 @@ enum IAPlusBoot {
         ) { _ in
             guard Date().timeIntervalSince(last) > 20 * 60 else { return }
             last = Date()
-            IAAnalysisEngine.runIfStale()
+            if IAPower.canRunHeavyWork { IAAnalysisEngine.runIfStale() }
             IASiteGauge.refreshIfStale()
             if IASiteAlertSettings.enabled {
                 Task.detached(priority: .background) { _ = await IASiteWatch.check() }
@@ -555,5 +564,17 @@ struct IASitePhaseBar: View {
                 Text(String(format: "Tu es ici : %.0f h depuis la pose, phase %@.", g.ageH, g.phase ?? "inconnue")).font(.caption)
             }
         }
+    }
+}
+
+/// Économie de batterie : la grosse analyse des réglages (30 jours) attend si la batterie du téléphone
+/// est sous 20 % hors charge, ou en mode économie d'énergie. Elle se fera plus tard.
+enum IAPower {
+    static var canRunHeavyWork: Bool {
+        if ProcessInfo.processInfo.isLowPowerModeEnabled { return false }
+        let dev = UIDevice.current
+        dev.isBatteryMonitoringEnabled = true
+        let charging = dev.batteryState == .charging || dev.batteryState == .full
+        return charging || dev.batteryLevel < 0 || dev.batteryLevel >= 0.2
     }
 }

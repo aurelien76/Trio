@@ -603,7 +603,6 @@ extension Treatments {
                 // Cancel all Combine subscriptions and unregister State from broadcaster
                 state.cleanupTreatmentState()
             }
-            .task { IAAnalysisEngine.runIfStale() }
             .sheet(isPresented: $showCarbPhotoSheet) {
                 CarbPhotoEstimatorView(onUse: { carbs, fat, protein, names in
                     state.carbs = carbs
