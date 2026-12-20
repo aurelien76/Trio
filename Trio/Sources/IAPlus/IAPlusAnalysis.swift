@@ -66,6 +66,34 @@ struct IASiteDay: Codable, Identifiable {
     var id: Int { day }
 }
 
+/// Pourcentage de bolus recommandé du calculateur (réglage Trio « Recommended Bolus Percentage »)
+struct IABolusFactorResult: Codable {
+    let current: Double // 0-1
+    let n: Int
+    let hypoRate: Double // part des repas suivis d'une glycémie < 70 dans les 4 h
+    let highRate: Double // part des repas avec un pic > 180
+    let loopShare: Double // part médiane de l'insuline repas ajoutée par la boucle (SMB et temporaires) sur 3 h
+    let medianRise: Double
+    let confidence: String
+    let suggested: Double?
+    let reason: String
+    let samples: [IASample]
+}
+
+/// Durée d'action de l'insuline (DIA) estimée sur les corrections isolées
+struct IADIAResult: Codable {
+    let current: Double?
+    let curve: String?
+    let peak: Double?
+    let n: Int
+    let medianT95: Double? // heures pour atteindre 95 % de la baisse
+    let estimated: Double?
+    let confidence: String
+    let suggested: Double?
+    let reason: String
+    let samples: [IASample]
+}
+
 struct IAAnalysisResult: Codable {
     let date: Date
     let days: Int
@@ -79,6 +107,8 @@ struct IAAnalysisResult: Codable {
     let siteDays: [IASiteDay]
     let siteCycles: Int
     let warnings: [String]
+    var bolusFactor: IABolusFactorResult?
+    var dia: IADIAResult?
 
     /// Résumé compact envoyé aux autres outils IA (dose, questions, bilan)
     var summary: String {
@@ -95,6 +125,12 @@ struct IAAnalysisResult: Codable {
             } else {
                 t.append("\(name) \(p.label) : \(p.reason)")
             }
+        }
+        if let b = bolusFactor {
+            t.append(String(format: "Bolus recommandé : réglé %.0f %%", b.current * 100) + (b.suggested.map { String(format: ", proposé %.0f %%", $0 * 100) } ?? "") + " (\(b.reason))")
+        }
+        if let d = dia {
+            t.append("DIA : réglée " + (d.current.map { String(format: "%.1f h", $0) } ?? "?") + (d.suggested.map { String(format: ", proposée %.1f h", $0) } ?? "") + " (\(d.reason))")
         }
         if !siteDays.isEmpty {
             t.append("Usure du site : " + siteDays.map { String(format: "J%d boucle %.0f %% moy %.0f", $0.day, $0.loopRatio * 100, $0.meanBG) }
@@ -128,6 +164,8 @@ enum IAAnalysisSettings {
     }
 
     private static var cache: IAAnalysisResult?
+
+    static func reload() { cache = nil }
 
     static var last: IAAnalysisResult? {
         get {
@@ -421,6 +459,103 @@ enum IAAnalysisEngine {
             }
         }
 
+        // POURCENTAGE DE BOLUS RECOMMANDÉ : comment se passent les repas bolusés, et quelle part la boucle ajoute
+        var bfSamples: [IASample] = []
+        var hypos = 0, highs = 0
+        var shares: [Double] = [], rises: [Double] = []
+        for c in ds.carbs where c.carbs >= 10 {
+            let t0 = c.date, t3 = t0.addingTimeInterval(3 * 3600), t4 = t0.addingTimeInterval(4 * 3600)
+            guard t4 < ds.to else { continue }
+            let manual = ds.boluses(from: t0.addingTimeInterval(-20 * 60), to: t0.addingTimeInterval(30 * 60)).filter { !$0.smb }
+                .reduce(0) { $0 + $1.units }
+            guard manual > 0, ds.carbs(from: t0.addingTimeInterval(1), to: t3).isEmpty, !inSport(t0, t4),
+                  let bg0 = ds.bg(at: t0) else { continue }
+            let after = ds.glucose(from: t0, to: t4).map(\.value)
+            guard after.count >= 30 else { continue }
+            let smb = ds.boluses(from: t0.addingTimeInterval(30 * 60), to: t3).filter(\.smb).reduce(0) { $0 + $1.units }
+            let temp = max(0, ds.tempExcess(from: t0, to: t3))
+            let share = (smb + temp) / (manual + smb + temp)
+            let peak = after.max() ?? bg0, low = after.min() ?? bg0
+            if low < 70 { hypos += 1 }
+            if peak > 180 { highs += 1 }
+            shares.append(share)
+            rises.append(peak - bg0)
+            bfSamples.append(IASample(date: t0, value: share * 100, detail: String(
+                format: "%@ %.0f g : bolus %.2f U, la boucle ajoute %.2f U (SMB %.2f + temporaires %.2f) soit %.0f %%, glycémie %.0f, pic %.0f, mini %.0f",
+                dt.string(from: t0), c.carbs, manual, smb + temp, smb, temp, share * 100, bg0, peak, low
+            ), kept: true))
+        }
+        var bolusFactor: IABolusFactorResult?
+        if let cur = ds.profile.bolusFactor {
+            let n = bfSamples.count
+            let hr = n > 0 ? Double(hypos) / Double(n) : 0, hi = n > 0 ? Double(highs) / Double(n) : 0
+            let share = IARobust.median(shares) ?? 0
+            let conf = n >= 20 ? "haute" : n >= 8 ? "moyenne" : "insuffisante"
+            var sug: Double?
+            var reason: String
+            if n < 8 {
+                reason = "\(n) repas exploitable(s), il en faut au moins 8"
+            } else if hr >= 0.15 {
+                sug = max(0.5, cur - 0.1)
+                reason = String(format: "%.0f %% des repas finissent en hypo : bolus un peu trop fort", hr * 100)
+            } else if hi >= 0.4, share >= 0.25, hr < 0.05 {
+                sug = min(1.0, cur + 0.1)
+                reason = String(format: "%.0f %% des repas dépassent 180 et la boucle rattrape %.0f %% de l'insuline : bolus un peu trop faible", hi * 100, share * 100)
+            } else {
+                reason = String(format: "Équilibré : %.0f %% d'hypos, %.0f %% de pics > 180, la boucle ajoute %.0f %%", hr * 100, hi * 100, share * 100)
+            }
+            if let x = sug, abs(x - cur) < 0.01 { sug = nil }
+            bolusFactor = IABolusFactorResult(current: cur, n: n, hypoRate: hr, highRate: hi, loopShare: share,
+                                              medianRise: IARobust.median(rises) ?? 0, confidence: conf,
+                                              suggested: sug, reason: reason, samples: bfSamples)
+        }
+
+        // DIA : temps pour atteindre 95 % de la baisse après une correction isolée sur 8 h
+        var diaSamples: [IASample] = []
+        for b in ds.boluses where !b.smb && !b.external && b.units >= 0.5 {
+            let t0 = b.date, t8 = t0.addingTimeInterval(8 * 3600)
+            guard t8 < ds.to, ds.carbs(from: t0.addingTimeInterval(-3 * 3600), to: t8).isEmpty, !inSport(t0, t8),
+                  !ds.boluses(from: t0.addingTimeInterval(60), to: t8).contains(where: { !$0.smb }),
+                  let bg0 = ds.bg(at: t0), bg0 > 150 else { continue }
+            let g = ds.glucose(from: t0, to: t8)
+            guard g.count >= 70 else { continue }
+            // lissage sur 30 min pour ignorer le bruit du capteur
+            var smooth: [(Double, Double)] = []
+            for (i, x) in g.enumerated() {
+                let w = g[max(0, i - 3) ... min(g.count - 1, i + 3)].map(\.value)
+                smooth.append((x.date.timeIntervalSince(t0) / 3600, w.reduce(0, +) / Double(w.count)))
+            }
+            guard let minV = smooth.map(\.1).min(), bg0 - minV >= 40 else { continue }
+            let target = bg0 - 0.95 * (bg0 - minV)
+            guard let t95 = smooth.first(where: { $0.1 <= target })?.0, t95 > 1 else { continue }
+            diaSamples.append(IASample(date: t0, value: t95, detail: String(
+                format: "%@ : correction %.2f U, glycémie %.0f → mini %.0f, 95 %% de la baisse atteint en %.1f h",
+                dt.string(from: t0), b.units, bg0, minV, t95
+            )))
+        }
+        var diaRes: IADIAResult?
+        do {
+            let v = diaSamples.map(\.value)
+            let n = v.count
+            let med = IARobust.median(v)
+            // Pour les courbes exponentielles d'oref, 95 % de l'effet est atteint vers 75 % de la DIA
+            let est = med.map { min(10, max(5, ($0 / 0.75 * 2).rounded() / 2)) }
+            let s = v.sorted()
+            let spread = n >= 4 ? (IARobust.quantile(s, 0.75) - IARobust.quantile(s, 0.25)) / (med ?? 1) : 1
+            let conf = n >= 10 && spread < 0.3 ? "haute" : n >= 6 && spread < 0.45 ? "moyenne" : n >= 6 ? "faible" : "insuffisante"
+            var sug: Double?
+            var reason: String
+            if n < 6 { reason = "\(n) correction(s) isolée(s) sur 8 h, il en faut au moins 6" }
+            else if conf == "faible" { reason = "Mesures trop dispersées pour proposer" }
+            else if let e = est, let cur = ds.profile.dia, abs(e - cur) >= 1 {
+                sug = cur + (e > cur ? 0.5 : -0.5) * (conf == "haute" ? 2 : 1)
+                sug = min(10, max(5, sug!))
+                reason = String(format: "Effet de l'insuline terminé en %.1f h (médiane), soit une DIA d'environ %.1f h", med ?? 0, e)
+            } else { reason = String(format: "Cohérent : effet terminé en %.1f h (médiane)", med ?? 0) }
+            diaRes = IADIAResult(current: ds.profile.dia, curve: ds.profile.curve, peak: ds.profile.peak, n: n, medianT95: med,
+                                 estimated: est, confidence: conf, suggested: sug, reason: reason, samples: diaSamples)
+        }
+
         // USURE DU SITE : besoin de la boucle jour 1, 2, 3, 4 après chaque changement
         let site = IASiteWear.compute(ds)
         if site.cycles < 3 { warnings.append("Moins de 3 changements de site connus. Note-les dans « Usure du site ».") }
@@ -430,7 +565,8 @@ enum IAAnalysisEngine {
             cr: slotParams("cr", crSamples, ds.profile.cr, step: 0.5),
             isf: slotParams("isf", isfSamples, ds.profile.isf, step: 1),
             exclusions: excl, meals: Array(meals.suffix(400)),
-            siteDays: site.days, siteCycles: site.cycles, warnings: warnings
+            siteDays: site.days, siteCycles: site.cycles, warnings: warnings,
+            bolusFactor: bolusFactor, dia: diaRes
         )
     }
 }
@@ -501,6 +637,20 @@ enum IAMethod {
     pas d'hypo, pas de sport, autosens normal. Insuline nette = bolus + SMB + temporaires + IOB au départ − IOB restant à 4 h. \
     Ratio mesuré = glucides × ISF ÷ (variation de glycémie sur 4 h + insuline nette × ISF). Il faut au moins 4 repas par créneau. \
     Le résultat dépend de l'ISF réglé : si l'ISF est faux, le ratio l'est aussi. Corrige donc d'abord le basal, puis l'ISF, puis le ratio.
+    """
+    static let bolus = """
+    Repas retenus : au moins 10 g avec un bolus manuel (calculateur), sans autre repas pendant 3 h, sans sport. Pour chacun : part de l'insuline \
+    ajoutée ensuite par la boucle (SMB et temporaires au-dessus du basal, sur 3 h), pic de glycémie et minimum sur 4 h. \
+    Si plus de 15 % des repas finissent sous 70 : pourcentage trop fort, proposition −10 points. Si plus de 40 % dépassent 180, que la boucle \
+    rattrape au moins 25 % de l'insuline et qu'il y a moins de 5 % d'hypos : proposition +10 points. Sinon le réglage est jugé équilibré. \
+    Il faut au moins 8 repas. Ce réglage correspond au « pourcentage de bolus recommandé » du calculateur de Trio.
+    """
+    static let dia = """
+    Corrections retenues : bolus manuel d'au moins 0,5 U, glycémie de départ au-dessus de 150, ni repas ni autre bolus manuel pendant 8 h, \
+    sans sport, au moins 40 mg/dL de baisse. La courbe est lissée sur 30 min, puis on mesure le temps pour atteindre 95 % de la baisse totale. \
+    Avec les courbes d'insuline d'oref, ce moment arrive vers 75 % de la durée d'action : DIA estimée = temps médian ÷ 0,75, \
+    bornée entre 5 et 10 h. Les SMB et les temporaires de la boucle brouillent cette mesure : la proposition se limite à ±0,5 à 1 h \
+    et seulement avec au moins 6 corrections cohérentes. Trio impose une DIA d'au moins 5 h.
     """
     static let isf = """
     Corrections retenues : bolus manuel d'au moins 0,5 U sans repas de 3 h avant à 4 h après, glycémie de départ au-dessus de 150 mg/dL, \
@@ -573,6 +723,71 @@ struct IAAnalysisView: View {
                     ForEach(r.isf) { p in paramRow(p) }
                     DisclosureGroup("Méthode") { Text(IAMethod.isf).font(.caption) }
                 } header: { Text("Sensibilité (ISF, mg/dL/U)") }
+
+                if let b = r.bolusFactor {
+                    Section {
+                        HStack {
+                            Text("Réglé dans Trio")
+                            Spacer()
+                            if let sug = b.suggested {
+                                Text(String(format: "%.0f %% → %.0f %%", b.current * 100, sug * 100)).bold()
+                                    .foregroundStyle(sug > b.current ? .orange : .blue)
+                            } else {
+                                Text(String(format: "%.0f %%", b.current * 100)).foregroundStyle(.secondary)
+                            }
+                        }
+                        HStack(spacing: 6) {
+                            Text(b.confidence).font(.caption2).padding(.horizontal, 6).padding(.vertical, 1)
+                                .background(IAConfidence.color(b.confidence).opacity(0.2), in: Capsule())
+                            Text(b.reason).font(.caption2).foregroundStyle(.secondary)
+                        }
+                        if b.n > 0 {
+                            Text(String(format: "%d repas : %.0f %% suivis d'une hypo, %.0f %% avec un pic > 180, hausse médiane +%.0f mg/dL, la boucle ajoute en médiane %.0f %% de l'insuline repas.",
+                                        b.n, b.hypoRate * 100, b.highRate * 100, b.medianRise, b.loopShare * 100))
+                                .font(.caption)
+                            Chart(b.samples) { s in
+                                PointMark(x: .value("Date", s.date), y: .value("Part boucle %", s.value))
+                            }
+                            .frame(height: 140)
+                            Text("Chaque point : part de l'insuline du repas ajoutée par la boucle (%).").font(.caption2).foregroundStyle(.secondary)
+                            DisclosureGroup("Détail des repas") {
+                                ForEach(b.samples.reversed()) { s in Text(s.detail).font(.caption2) }
+                            }.font(.caption)
+                        }
+                        DisclosureGroup("Méthode") { Text(IAMethod.bolus).font(.caption) }
+                    } header: { Text("Pourcentage de bolus recommandé") }
+                }
+
+                if let d = r.dia {
+                    Section {
+                        HStack {
+                            Text("DIA réglée")
+                            Spacer()
+                            if let sug = d.suggested, let cur = d.current {
+                                Text(String(format: "%.1f h → %.1f h", cur, sug)).bold().foregroundStyle(.orange)
+                            } else {
+                                Text(d.current.map { String(format: "%.1f h", $0) } ?? "?").foregroundStyle(.secondary)
+                            }
+                        }
+                        Text("Courbe \(d.curve ?? "?"), pic " + (d.peak.map { String(format: "%.0f min", $0) } ?? "?")).font(.caption)
+                        HStack(spacing: 6) {
+                            Text(d.confidence).font(.caption2).padding(.horizontal, 6).padding(.vertical, 1)
+                                .background(IAConfidence.color(d.confidence).opacity(0.2), in: Capsule())
+                            Text(d.reason).font(.caption2).foregroundStyle(.secondary)
+                        }
+                        if !d.samples.isEmpty {
+                            Chart(d.samples) { s in
+                                PointMark(x: .value("Date", s.date), y: .value("Heures", s.value))
+                            }
+                            .frame(height: 140)
+                            Text("Chaque point : heures pour atteindre 95 % de la baisse après une correction.").font(.caption2).foregroundStyle(.secondary)
+                            DisclosureGroup("Détail des corrections") {
+                                ForEach(d.samples.reversed()) { s in Text(s.detail).font(.caption2) }
+                            }.font(.caption)
+                        }
+                        DisclosureGroup("Méthode") { Text(IAMethod.dia).font(.caption) }
+                    } header: { Text("Durée d'action de l'insuline (DIA)") }
+                }
 
                 Section {
                     Button {

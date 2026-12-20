@@ -607,7 +607,7 @@ extension Treatments {
             .sheet(isPresented: $showCarbPhotoSheet) {
                 CarbPhotoEstimatorView(onUse: { carbs, fat, protein, names in
                     state.carbs = carbs
-                    if state.note.isEmpty { state.note = String(names.prefix(80)) }
+                    state.note = IAMealNote.merge(state.note, names)
                     if state.useFPUconversion {
                         state.fat = fat
                         state.protein = protein

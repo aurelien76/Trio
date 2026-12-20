@@ -42,6 +42,10 @@ struct IAProfile {
     var cr: [IAScheduleEntry] = []
     var isf: [IAScheduleEntry] = [] // toujours en mg/dL par U
     var isfUnits: GlucoseUnits = .mgdL
+    var dia: Double? // durée d'action de l'insuline réglée (h)
+    var bolusFactor: Double? // pourcentage de bolus recommandé (0-1)
+    var peak: Double? // pic d'action (min)
+    var curve: String?
 
     static func value(_ entries: [IAScheduleEntry], at date: Date) -> Double? {
         guard !entries.isEmpty else { return nil }
@@ -70,6 +74,7 @@ struct IADataset {
     var loops: [IALoop] = []
     var tdd: [IATDD] = []
     var siteChanges: [Date] = []
+    var pumpSiteChanges: [Date] = []
     var profile = IAProfile()
 
     /// Glycémie la plus proche d'un instant, dans une tolérance en minutes
@@ -111,6 +116,8 @@ struct IADataset {
 
 /// Changements de site notés à la main (bouton dans Trio IA+)
 enum IASiteMarkers {
+    /// Événements pompe qui signalent un changement de site (amorçage de canule, rembobinage, changement de site)
+    static let pumpTypes: Set<String> = ["Prime", "Rewind", "SiteChange", "Site Change"]
     private static let key = "iaplus.siteChanges"
     static var dates: [Date] {
         get { (UserDefaults.standard.array(forKey: key) as? [Double] ?? []).map { Date(timeIntervalSince1970: $0) }.sorted() }
@@ -153,7 +160,7 @@ enum IAData {
                 if let b = e.bolus {
                     let u = b.amount?.doubleValue ?? 0
                     if u > 0 { ds.boluses.append(IABolus(date: t, units: u, smb: b.isSMB, external: b.isExternal)) }
-                } else if ["Prime", "Rewind", "Site Change"].contains(e.type ?? "") {
+                } else if IASiteMarkers.pumpTypes.contains(e.type ?? "") {
                     if let last = ds.siteChanges.last, t.timeIntervalSince(last) < 6 * 3600 { continue }
                     ds.siteChanges.append(t)
                 }
@@ -203,7 +210,24 @@ enum IAData {
             }
         }
 
-        ds.siteChanges = (ds.siteChanges + IASiteMarkers.dates.filter { $0 > from }).sorted()
+        if let ps = await fs.retrieveAsync(OpenAPS.Settings.settings, as: PumpSettings.self) {
+            ds.profile.dia = NSDecimalNumber(decimal: ps.insulinActionCurve).doubleValue
+        }
+        if let ts = await fs.retrieveAsync(OpenAPS.Trio.settings, as: TrioSettings.self) {
+            ds.profile.bolusFactor = NSDecimalNumber(decimal: ts.overrideFactor).doubleValue
+        }
+        if let pr = await fs.retrieveAsync(OpenAPS.Settings.preferences, as: Preferences.self) {
+            ds.profile.curve = pr.curve.rawValue
+            ds.profile.peak = NSDecimalNumber(decimal: pr.insulinPeakTime).doubleValue
+        }
+
+        ds.pumpSiteChanges = ds.siteChanges
+        var merged: [Date] = []
+        for d in (ds.siteChanges + IASiteMarkers.dates.filter { $0 > from }).sorted() {
+            if let l = merged.last, d.timeIntervalSince(l) < 6 * 3600 { merged[merged.count - 1] = d; continue }
+            merged.append(d)
+        }
+        ds.siteChanges = merged
         return ds
     }
 }

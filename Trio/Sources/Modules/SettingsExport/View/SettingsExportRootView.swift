@@ -86,6 +86,8 @@ extension SettingsExport {
                     }
                 ).listRowBackground(Color.chart)
 
+                IAPlusBackupSection().listRowBackground(Color.chart)
+
                 Section {
                     Button(action: {
                         Task {
@@ -179,7 +181,7 @@ extension SettingsExport {
 //            }
             .sheet(isPresented: $showSettingsExport) {
                 if let fileURL = exportedFileURL {
-                    ShareSheet(activityItems: [fileURL])
+                    ShareSheet(activityItems: IAPlusBackup.shareItems(adding: fileURL))
                 }
             }
             .alert("Export Error", isPresented: $showExportError) {

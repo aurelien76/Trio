@@ -106,9 +106,28 @@ struct CarbAIResult: Decodable {
         let name: String
         let image: Int?
         let box: [Double]? // [x_min, y_min, x_max, y_max] en fraction 0-1 de l'image
-        let carbs_g: Double
+        let kind: String? // plat, emballage, etiquette
+        let carbs_g: Double?
         let fat_g: Double?
         let protein_g: Double?
+        let per100_carbs: Double?
+        let per100_fat: Double?
+        let per100_protein: Double?
+        let package_g: Double?
+        let unit_g: Double?
+        let unit_name: String?
+        let units_per_package: Double?
+        let default_g: Double?
+        let eaten_pct: Double?
+        let source: String?
+        let question: String?
+
+        var hasPer100: Bool { (per100_carbs ?? -1) >= 0 && kind != "plat" }
+        var unitWeight: Double? {
+            if let u = unit_g, u > 0 { return u }
+            if let p = package_g, let n = units_per_package, p > 0, n > 0 { return p / n }
+            return nil
+        }
     }
 
     let items: [Item]
@@ -118,12 +137,28 @@ struct CarbAIResult: Decodable {
 
 enum CarbAIService {
     static let prompt = """
-    Tu aides une personne diabétique de type 1 à estimer un repas à partir de photos (numérotées 0, 1, 2... dans l'ordre d'envoi).
-    Repère chaque aliment ou groupe d'aliments distinct (ex. pommes de terre, viande, fromage, dessert), estime la portion visible,
-    puis ses glucides totaux (fibres non déduites), lipides et protéines en grammes.
-    Pour chaque aliment, donne le numéro de la photo et un cadre qui l'entoure : [x_min, y_min, x_max, y_max] en fraction de la largeur et de la hauteur (0 à 1, origine en haut à gauche).
-    Réponds UNIQUEMENT avec un JSON valide, sans texte autour, au format :
-    {"items": [{"name": "nom court et portion", "image": 0, "box": [0.1, 0.2, 0.5, 0.6], "carbs_g": 0, "fat_g": 0, "protein_g": 0}], "confidence": "faible|moyenne|bonne", "note": "remarque courte en français"}
+    Tu aides une personne diabétique de type 1 à estimer ce qu'elle mange, à partir de photos (numérotées 0, 1, 2... dans l'ordre d'envoi) \
+    et/ou d'une description écrite. Glucides totaux (fibres non déduites), lipides et protéines en grammes.
+    Trois cas, éventuellement mélangés :
+    1. Plat ou assiette (kind "plat") : repère chaque aliment distinct, estime la portion visible et ses valeurs. \
+    Si l'utilisateur dit qu'il n'en mange qu'une partie (« la moitié », « pas le pain »…), mets eaten_pct (0 à 100), sinon 100.
+    2. Produit emballé (kind "emballage", ex. boîte de Pringles, paquet de biscuits) : identifie le produit et la marque. \
+    Donne per100_carbs, per100_fat, per100_protein (pour 100 g), package_g (poids net du paquet), unit_g (poids d'une unité : une chips, un biscuit) \
+    ou units_per_package, unit_name (« chips », « biscuit »…). Si l'utilisateur précise ce qu'il mange (« 12 chips », « la moitié du paquet », « 40 g »), \
+    mets la quantité en grammes dans default_g, sinon une portion habituelle si elle est écrite sur l'emballage, sinon null. \
+    carbs_g, fat_g, protein_g correspondent à default_g (ou null).
+    3. Étiquette nutritionnelle photographiée (kind "etiquette") : lis les valeurs EXACTES pour 100 g, le poids net et la portion indiquée, \
+    et rattache-les au produit (un seul item par produit, kind "emballage" si tu vois aussi le paquet).
+    Pour les valeurs lues sur l'étiquette, source = "étiquette". Pour un produit connu sans étiquette visible, source = "produit connu" et utilise \
+    les valeurs habituelles de ce produit. Sinon source = "estimation".
+    question : une question courte à poser si une quantité manque (ex. « Combien de chips ? »), sinon null.
+    Pour chaque item vu sur une photo, donne le numéro de la photo et un cadre [x_min, y_min, x_max, y_max] en fraction (0 à 1, origine en haut à gauche). \
+    Sans photo, image et box valent null.
+    Réponds UNIQUEMENT avec un JSON valide, sans texte autour :
+    {"items": [{"name": "nom court", "kind": "plat", "image": 0, "box": [0.1, 0.2, 0.5, 0.6], "carbs_g": 0, "fat_g": 0, "protein_g": 0, \
+    "per100_carbs": null, "per100_fat": null, "per100_protein": null, "package_g": null, "unit_g": null, "unit_name": null, \
+    "units_per_package": null, "default_g": null, "eaten_pct": 100, "source": "estimation", "question": null}], \
+    "confidence": "faible|moyenne|bonne", "note": "remarque courte en français"}
     """
 
     /// Envoie texte + images au fournisseur choisi, renvoie le texte de la réponse
@@ -179,8 +214,10 @@ enum CarbAIService {
 
     static func estimate(images: [UIImage], hint: String) async throws -> CarbAIResult {
         let jpegs = images.compactMap { $0.resizedForCarbAI().jpegData(compressionQuality: 0.6) }
-        let text = prompt + "\nPrécision de l'utilisateur : " + (hint.isEmpty ? "aucune" : hint)
-        let answer = try await send(text: text, jpegs: jpegs, maxTokens: 2000)
+        var text = prompt
+        if jpegs.isEmpty { text += "\nAucune photo : base-toi uniquement sur la description." }
+        text += "\nDescription ou précision de l'utilisateur : " + (hint.isEmpty ? "aucune" : hint)
+        let answer = try await send(text: text, jpegs: jpegs, maxTokens: 2500)
         guard let start = answer.firstIndex(of: "{"), let end = answer.lastIndex(of: "}") else {
             throw err("Réponse IA illisible")
         }
@@ -227,6 +264,7 @@ struct CarbAISettingsView: View {
     @State private var testResult: String?
     @State private var testing = false
     @State private var fallback = ""
+    @State private var mealNote = IAMealNote.enabled
     @State private var doseEnabled = InsulinAISettings.enabled
     @State private var dosePct = InsulinAISettings.maxPercent
     @State private var doseNotes = InsulinAISettings.userNotes
@@ -256,6 +294,13 @@ struct CarbAISettingsView: View {
                     url = provider.defaultURL
                     model = provider.defaultModel
                 }
+            }
+
+            Section {
+                Toggle("Noter les aliments dans le commentaire", isOn: $mealNote)
+                    .onChange(of: mealNote) { IAMealNote.enabled = mealNote }
+            } header: { Text("Repas") } footer: {
+                Text("Les aliments retenus et leurs quantités sont ajoutés au commentaire du repas dans Trio, à la suite de ce qui y est déjà écrit. Ils servent aussi à la mémoire des repas.")
             }
 
             IAQuotaSettingsSection(provider: provider)
@@ -350,9 +395,83 @@ private struct CameraCaptureView: UIViewControllerRepresentable {
     }
 }
 
+/// Quantité retenue pour un aliment : pourcentage de la portion vue, grammes, unités ou pourcentage du paquet
+enum IAPortionMode: String, CaseIterable, Identifiable {
+    case pct, grams, units, pack
+    var id: String { rawValue }
+}
+
+struct IAPortion {
+    var mode: IAPortionMode
+    var value: Double
+}
+
+struct IAMacros {
+    var c: Double = 0
+    var f: Double = 0
+    var p: Double = 0
+    static func + (a: IAMacros, b: IAMacros) -> IAMacros { IAMacros(c: a.c + b.c, f: a.f + b.f, p: a.p + b.p) }
+    var text: String { "G \(Int(c.rounded())) · L \(Int(f.rounded())) · P \(Int(p.rounded())) g" }
+}
+
+enum IAMealCalc {
+    static func defaultPortion(_ it: CarbAIResult.Item) -> IAPortion {
+        if it.hasPer100 {
+            if let g = it.default_g, g > 0 {
+                if let u = it.unitWeight { return IAPortion(mode: .units, value: max(1, (g / u).rounded())) }
+                return IAPortion(mode: .grams, value: g.rounded())
+            }
+            return IAPortion(mode: it.unitWeight != nil ? .units : .grams, value: 0)
+        }
+        return IAPortion(mode: .pct, value: min(100, max(0, it.eaten_pct ?? 100)))
+    }
+
+    static func grams(_ it: CarbAIResult.Item, _ p: IAPortion) -> Double? {
+        switch p.mode {
+        case .grams: return p.value
+        case .units: return it.unitWeight.map { $0 * p.value }
+        case .pack: return it.package_g.map { $0 * p.value / 100 }
+        case .pct: return nil
+        }
+    }
+
+    static func macros(_ it: CarbAIResult.Item, _ p: IAPortion) -> IAMacros {
+        if it.hasPer100, p.mode != .pct, let g = grams(it, p) {
+            return IAMacros(c: (it.per100_carbs ?? 0) * g / 100, f: (it.per100_fat ?? 0) * g / 100, p: (it.per100_protein ?? 0) * g / 100)
+        }
+        let k = (p.mode == .pct ? p.value : 100) / 100
+        return IAMacros(c: (it.carbs_g ?? 0) * k, f: (it.fat_g ?? 0) * k, p: (it.protein_g ?? 0) * k)
+    }
+
+    static func portionText(_ it: CarbAIResult.Item, _ p: IAPortion) -> String {
+        switch p.mode {
+        case .pct: return p.value >= 100 ? "" : "\(Int(p.value)) %"
+        case .grams: return "\(Int(p.value)) g"
+        case .units: return "\(Int(p.value)) \(it.unit_name ?? "unités")"
+        case .pack: return "\(Int(p.value)) % du paquet"
+        }
+    }
+}
+
+/// Note ajoutée au repas dans Trio
+enum IAMealNote {
+    static var enabled: Bool {
+        get { UserDefaults.standard.object(forKey: "iaplus.mealNote") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "iaplus.mealNote") }
+    }
+
+    static func merge(_ existing: String, _ foods: String) -> String {
+        guard enabled, !foods.isEmpty else { return existing }
+        let e = existing.trimmingCharacters(in: .whitespaces)
+        let merged = e.isEmpty ? foods : (e.contains(foods) ? e : e + " · " + foods)
+        return String(merged.prefix(150))
+    }
+}
+
 struct AnnotatedEntry: Identifiable {
     let index: Int
     let item: CarbAIResult.Item
+    let label: String
     var id: Int { index }
 }
 
@@ -384,7 +503,7 @@ struct AnnotatedMealPhoto: View {
                                 .opacity(on ? 1 : 0.4)
                             VStack(spacing: 0) {
                                 Text(entry.item.name).font(.caption.bold()).lineLimit(1)
-                                Text(CarbPhotoEstimatorView.macroText(entry.item)).font(.caption2)
+                                Text(entry.label).font(.caption2)
                             }
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(color.opacity(on ? 0.85 : 0.35), in: RoundedRectangle(cornerRadius: 6))
@@ -400,7 +519,7 @@ struct AnnotatedMealPhoto: View {
 }
 
 struct CarbPhotoEstimatorView: View {
-    /// Glucides, lipides, protéines en grammes, puis noms des aliments retenus
+    /// Glucides, lipides, protéines en grammes, puis aliments retenus (avec quantités) pour la note du repas
     let onUse: (Decimal, Decimal, Decimal, String) -> Void
     var withFatProtein = true
 
@@ -412,76 +531,86 @@ struct CarbPhotoEstimatorView: View {
     @State private var isLoading = false
     @State private var result: CarbAIResult?
     @State private var included: Set<Int> = []
+    @State private var portions: [Int: IAPortion] = [:]
     @State private var errorText: String?
     @State private var ready = CarbAISettings.isReady
 
-    static func macroText(_ i: CarbAIResult.Item) -> String {
-        "G \(Int(i.carbs_g.rounded())) · L \(Int((i.fat_g ?? 0).rounded())) · P \(Int((i.protein_g ?? 0).rounded())) g"
+    private func portion(_ i: Int) -> IAPortion {
+        portions[i] ?? result.map { IAMealCalc.defaultPortion($0.items[i]) } ?? IAPortion(mode: .pct, value: 100)
     }
 
-    private var totals: (c: Int, f: Int, p: Int) {
-        guard let r = result else { return (0, 0, 0) }
-        let sel = r.items.enumerated().filter { included.contains($0.offset) }.map(\.element)
-        return (
-            Int(sel.reduce(0) { $0 + $1.carbs_g }.rounded()),
-            Int(sel.reduce(0) { $0 + ($1.fat_g ?? 0) }.rounded()),
-            Int(sel.reduce(0) { $0 + ($1.protein_g ?? 0) }.rounded())
-        )
+    private func macros(_ i: Int) -> IAMacros {
+        guard let r = result, i < r.items.count else { return IAMacros() }
+        return IAMealCalc.macros(r.items[i], portion(i))
+    }
+
+    private var totals: IAMacros {
+        guard let r = result else { return IAMacros() }
+        return r.items.indices.filter { included.contains($0) }.reduce(IAMacros()) { $0 + macros($1) }
+    }
+
+    private var foodsText: String {
+        guard let r = result else { return "" }
+        return r.items.indices.filter { included.contains($0) }.map { i in
+            let pt = IAMealCalc.portionText(r.items[i], portion(i))
+            return r.items[i].name + (pt.isEmpty ? "" : " " + pt)
+        }.joined(separator: ", ")
+    }
+
+    private func needsQuantity(_ i: Int) -> Bool {
+        guard let r = result else { return false }
+        return r.items[i].hasPer100 && portion(i).mode != .pct && portion(i).value <= 0
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 if let r = result {
-                    Section {
-                        TabView {
-                            ForEach(images.indices, id: \.self) { i in
-                                AnnotatedMealPhoto(
-                                    image: images[i],
-                                    items: r.items.enumerated()
-                                        .filter { ($0.element.image ?? 0) == i || (images.count == 1) }
-                                        .map { AnnotatedEntry(index: $0.offset, item: $0.element) },
-                                    included: included
-                                )
-                            }
-                        }
-                        .tabViewStyle(.page(indexDisplayMode: images.count > 1 ? .always : .never))
-                        .frame(height: 340)
-                    } footer: { Text("Touche un aliment dans la liste pour l'inclure ou l'exclure.") }
-
-                    Section {
-                        ForEach(Array(r.items.enumerated()), id: \.offset) { idx, item in
-                            Button {
-                                if included.contains(idx) { included.remove(idx) } else { included.insert(idx) }
-                            } label: {
-                                HStack {
-                                    Image(systemName: included.contains(idx) ? "checkmark.circle.fill" : "circle")
-                                        .foregroundStyle(AnnotatedMealPhoto.colors[idx % AnnotatedMealPhoto.colors.count])
-                                    VStack(alignment: .leading) {
-                                        Text(item.name).foregroundStyle(.primary)
-                                        Text(Self.macroText(item)).font(.caption).foregroundStyle(.secondary)
-                                    }
+                    if !images.isEmpty {
+                        Section {
+                            TabView {
+                                ForEach(images.indices, id: \.self) { i in
+                                    AnnotatedMealPhoto(
+                                        image: images[i],
+                                        items: r.items.enumerated()
+                                            .filter { ($0.element.image ?? 0) == i || images.count == 1 }
+                                            .map { AnnotatedEntry(index: $0.offset, item: $0.element, label: macros($0.offset).text) },
+                                        included: included
+                                    )
                                 }
                             }
+                            .tabViewStyle(.page(indexDisplayMode: images.count > 1 ? .always : .never))
+                            .frame(height: 320)
                         }
+                    }
+
+                    ForEach(Array(r.items.enumerated()), id: \.offset) { idx, item in
+                        Section {
+                            itemHeader(idx, item)
+                            if included.contains(idx) { portionControl(idx, item) }
+                        } footer: {
+                            itemFooter(item)
+                        }
+                    }
+
+                    Section {
                         HStack {
                             Text("Total retenu").bold()
                             Spacer()
-                            Text("G \(totals.c) · L \(totals.f) · P \(totals.p) g").bold()
+                            Text(totals.text).bold().monospacedDigit()
                         }
                         if let c = r.confidence { Text("Confiance : \(c)").font(.footnote) }
                         if let n = r.note, !n.isEmpty { Text(n).font(.footnote).foregroundStyle(.secondary) }
-                        Button(
-                            withFatProtein ? "Pré-remplir G \(totals.c) · L \(totals.f) · P \(totals.p) g" :
-                                "Pré-remplir \(totals.c) g de glucides"
-                        ) {
-                            let names = r.items.enumerated().filter { included.contains($0.offset) }
-                                .map(\.element.name).joined(separator: ", ")
-                            onUse(Decimal(totals.c), Decimal(totals.f), Decimal(totals.p), names)
+                        let t = totals
+                        Button(withFatProtein ? "Pré-remplir \(t.text)" : "Pré-remplir \(Int(t.c.rounded())) g de glucides") {
+                            onUse(Decimal(Int(t.c.rounded())), Decimal(Int(t.f.rounded())), Decimal(Int(t.p.rounded())), foodsText)
                             close()
                         }
-                        .disabled(included.isEmpty)
-                    } header: { Text("Suggestion IA") } footer: {
+                        .disabled(included.isEmpty || included.contains(where: { needsQuantity($0) }))
+                        if included.contains(where: { needsQuantity($0) }) {
+                            Text("Indique d'abord la quantité des produits en orange.").font(.caption).foregroundStyle(.orange)
+                        }
+                    } footer: {
                         Text("Estimation indicative. Les valeurs restent modifiables, vérifie-les avant de valider un bolus.")
                     }
                 }
@@ -495,8 +624,7 @@ struct CarbPhotoEstimatorView: View {
                                         .frame(width: 90, height: 90).clipped().cornerRadius(8)
                                         .overlay(alignment: .topTrailing) {
                                             Button { images.remove(at: i) } label: {
-                                                Image(systemName: "xmark.circle.fill")
-                                                    .foregroundStyle(.white, .black.opacity(0.6))
+                                                Image(systemName: "xmark.circle.fill").foregroundStyle(.white, .black.opacity(0.6))
                                             }.buttonStyle(.borderless)
                                         }
                                 }
@@ -509,21 +637,25 @@ struct CarbPhotoEstimatorView: View {
                     PhotosPicker(selection: $libraryItems, maxSelectionCount: 5, matching: .images) {
                         Label("Choisir dans la photothèque", systemImage: "photo.on.rectangle")
                     }
-                    TextField("Précision (ex. assiette 26 cm, je ne mange pas le pain)", text: $hint, axis: .vertical)
-                } header: { Text("Repas") } footer: { Text("Les photos restent en mémoire et sont effacées à la fermeture.") }
+                    TextField("Ou décris ton repas (ex. 2 tartines beurre confiture, un café au lait, la moitié de la boîte)",
+                              text: $hint, axis: .vertical)
+                        .lineLimit(2 ... 6)
+                } header: { Text("Repas") } footer: {
+                    Text("Photo du plat, du paquet ou de l'étiquette nutritionnelle, ou simple description. Les photos ne sont jamais enregistrées.")
+                }
 
                 Section {
                     Button {
                         Task { await analyze() }
                     } label: {
                         HStack {
-                            Text(result == nil ? "Analyser le repas" : "Relancer l'analyse")
+                            Text(result == nil ? "Analyser" : "Relancer avec ces précisions")
                             Spacer()
                             if isLoading { ProgressView() }
                         }
                     }
-                    .disabled(images.isEmpty || !ready || isLoading)
-                    if !ready { Text("Configure l'IA dans les réglages ci-dessous.").font(.footnote) }
+                    .disabled((images.isEmpty && hint.trimmingCharacters(in: .whitespaces).isEmpty) || !ready || isLoading)
+                    if !ready { Text("Configure l'IA dans Réglages, Trio IA+.").font(.footnote) }
                     if let errorText { Text(errorText).foregroundStyle(.red).font(.footnote) }
                 } footer: {
                     Text("IA : \(CarbAISettings.provider.label)")
@@ -533,7 +665,7 @@ struct CarbPhotoEstimatorView: View {
                     NavigationLink("Réglages IA") { CarbAISettingsView() }
                 }
             }
-            .navigationTitle("Repas par photo")
+            .navigationTitle("Repas par IA")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Fermer") { close() } }
@@ -542,8 +674,7 @@ struct CarbPhotoEstimatorView: View {
             .fullScreenCover(isPresented: $showCamera) {
                 CameraCaptureView { img in
                     images.append(img.resizedForCarbAI())
-                    result = nil
-                    if ready { Task { await analyze() } }
+                    if ready, result == nil { Task { await analyze() } }
                 }.ignoresSafeArea()
             }
             .onChange(of: libraryItems) {
@@ -556,9 +687,107 @@ struct CarbPhotoEstimatorView: View {
                             images.append(img.resizedForCarbAI())
                         }
                     }
-                    result = nil
                 }
             }
+        }
+    }
+
+    @ViewBuilder private func itemHeader(_ idx: Int, _ item: CarbAIResult.Item) -> some View {
+        Button {
+            if included.contains(idx) { included.remove(idx) } else { included.insert(idx) }
+        } label: {
+            HStack {
+                Image(systemName: included.contains(idx) ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(AnnotatedMealPhoto.colors[idx % AnnotatedMealPhoto.colors.count])
+                VStack(alignment: .leading) {
+                    Text(item.name).foregroundStyle(.primary)
+                    Text(macros(idx).text).font(.caption).foregroundStyle(needsQuantity(idx) ? .orange : .secondary)
+                }
+                Spacer()
+                if let k = item.kind, k != "plat" { Image(systemName: "shippingbox").foregroundStyle(.secondary) }
+            }
+        }
+    }
+
+    @ViewBuilder private func portionControl(_ idx: Int, _ item: CarbAIResult.Item) -> some View {
+        let pt = portion(idx)
+        if item.hasPer100 {
+            let opts: [IAPortionMode?] = [item.unitWeight != nil ? .units : nil, item.package_g != nil ? .pack : nil, .grams]
+            let modes = opts.compactMap { $0 }
+            Picker("Quantité en", selection: Binding(
+                get: { pt.mode },
+                set: { m in portions[idx] = IAPortion(mode: m, value: convert(item, pt, to: m)) }
+            )) {
+                ForEach(modes) { m in
+                    Text(m == .units ? (item.unit_name ?? "Unités").capitalized : m == .pack ? "% du paquet" : "Grammes").tag(m)
+                }
+            }
+            .pickerStyle(.segmented)
+            HStack {
+                Text(item.question ?? (pt.mode == .units ? "Combien en manges-tu ?" : pt.mode == .pack ? "Quelle part du paquet ?" : "Combien de grammes ?"))
+                    .font(.callout)
+                    .foregroundStyle(needsQuantity(idx) ? .orange : .primary)
+                Spacer()
+                TextField("0", value: Binding(
+                    get: { pt.value },
+                    set: { portions[idx] = IAPortion(mode: pt.mode, value: max(0, $0)) }
+                ), format: .number)
+                    .keyboardType(.decimalPad)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 70)
+                Text(pt.mode == .units ? (item.unit_name ?? "u.") : pt.mode == .pack ? "%" : "g").foregroundStyle(.secondary)
+                Stepper("", value: Binding(
+                    get: { pt.value },
+                    set: { portions[idx] = IAPortion(mode: pt.mode, value: max(0, $0)) }
+                ), step: pt.mode == .units ? 1 : pt.mode == .pack ? 10 : 10)
+                    .labelsHidden()
+            }
+            if pt.mode == .pack {
+                HStack {
+                    ForEach([25.0, 50, 75, 100], id: \.self) { v in
+                        Button("\(Int(v)) %") { portions[idx] = IAPortion(mode: .pack, value: v) }.buttonStyle(.bordered)
+                    }
+                }
+            }
+        } else {
+            VStack(alignment: .leading) {
+                Text("Mangé : \(Int(pt.value)) % de la portion vue").font(.callout)
+                Slider(value: Binding(
+                    get: { pt.value },
+                    set: { portions[idx] = IAPortion(mode: .pct, value: $0.rounded()) }
+                ), in: 0 ... 150, step: 5)
+                HStack {
+                    ForEach([25.0, 50, 75, 100], id: \.self) { v in
+                        Button("\(Int(v)) %") { portions[idx] = IAPortion(mode: .pct, value: v) }.buttonStyle(.bordered).font(.caption)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func itemFooter(_ item: CarbAIResult.Item) -> some View {
+        if item.hasPer100 {
+            Text(per100Text(item))
+        } else if let s = item.source {
+            Text("Source : \(s)")
+        }
+    }
+
+    private func per100Text(_ item: CarbAIResult.Item) -> String {
+        var parts = [String(format: "Pour 100 g : G %.0f · L %.0f · P %.0f", item.per100_carbs ?? 0, item.per100_fat ?? 0, item.per100_protein ?? 0)]
+        if let p = item.package_g { parts.append(String(format: "paquet %.0f g", p)) }
+        if let u = item.unitWeight { parts.append(String(format: "%.1f g par %@", u, item.unit_name ?? "unité")) }
+        if let s = item.source { parts.append("source : \(s)") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func convert(_ item: CarbAIResult.Item, _ p: IAPortion, to m: IAPortionMode) -> Double {
+        guard let g = IAMealCalc.grams(item, p) else { return 0 }
+        switch m {
+        case .grams: return g.rounded()
+        case .units: return item.unitWeight.map { (g / $0).rounded() } ?? 0
+        case .pack: return item.package_g.map { (g / $0 * 100).rounded() } ?? 0
+        case .pct: return 100
         }
     }
 
@@ -570,6 +799,7 @@ struct CarbPhotoEstimatorView: View {
             let r = try await CarbAIService.estimate(images: images, hint: hint)
             result = r
             included = Set(r.items.indices)
+            portions = [:]
         } catch {
             errorText = error.localizedDescription
         }
@@ -623,6 +853,7 @@ struct InsulinAISuggestion {
     let clampNote: String?
     let trioDose: Decimal
     let carbs: Decimal
+    var details: [String] = []
 }
 
 enum InsulinAIService {
@@ -736,7 +967,7 @@ enum InsulinAIService {
             }
             out["bolus_manuels_3j"] = bolus
             out["smb_total_par_jour_u"] = smbPerDay
-            let siteTypes = ["Prime", "Rewind", "Site Change", "Insulin Change"]
+            let siteTypes = Array(IASiteMarkers.pumpTypes)
             let pumpSite = pe.last(where: { siteTypes.contains($0.type ?? "") })?.timestamp
             let manualSite = IASiteMarkers.dates.last
             if let site = [pumpSite, manualSite].compactMap({ $0 }).max() {
@@ -821,6 +1052,15 @@ enum InsulinAIService {
         let note: String? = reason.isEmpty ? nil :
             "L'IA proposait \(NSDecimalNumber(decimal: raw).doubleValue.formatted(.number.precision(.fractionLength(0 ... 2)))) U, limité (\(reason.joined(separator: ", ")))."
 
+        func u(_ x: Decimal) -> String { String(format: "%.2f", NSDecimalNumber(decimal: x).doubleValue) }
+        let blocked = upper == trio
+        let details: [String] = [
+            "Calcul Trio : glucides \(u(st.wholeCobInsulin)) U + correction vers la cible \(u(st.targetDifferenceInsulin)) U − insuline active \(u(st.iobInsulinReduction)) U = \(u(st.wholeCalc)) U, × facteur \(u(st.fraction)) → \(u(trio)) U.",
+            "Proposition brute de l'IA : \(u(raw)) U.",
+            "Bornes appliquées par le code : de \(u(lower)) à \(u(upper)) U (±\(pct) % autour de Trio)\(blocked ? ", hausse bloquée car glycémie sous la cible, prévue sous la cible ou en baisse" : ""), bolus max \(u(st.maxBolus)) U, arrondi au pas de la pompe.",
+            "Dose finale proposée : \(u(dose)) U.",
+            "Données envoyées à l'IA : glycémie, tendance et prévisions, IOB, COB, réglages, repas saisi, glycémies 7 jours et courbe 12 h, repas et bolus 3 jours, SMB, autosens 24 h, âge du site, Apple Santé (sport, pas, cœur), dernière analyse des réglages, tes notes."
+        ]
         return InsulinAISuggestion(
             dose: dose,
             rawDose: raw,
@@ -828,8 +1068,8 @@ enum InsulinAIService {
             explanation: r.explanation ?? "",
             clampNote: note,
             trioDose: trio,
-            carbs: carbs
-        )
+            carbs: carbs,
+            details: details)
     }
 }
 
@@ -886,6 +1126,10 @@ struct InsulinAISuggestionRow: View {
                 }
                 if !s.explanation.isEmpty { Text(s.explanation).font(.footnote).foregroundStyle(.secondary) }
                 if let n = s.clampNote { Text(n).font(.caption).foregroundStyle(.orange) }
+                DisclosureGroup("Détail du calcul") {
+                    ForEach(s.details, id: \.self) { Text($0).font(.caption2).foregroundStyle(.secondary) }
+                }
+                .font(.caption)
                 if outdated {
                     Text("Repas ou calcul Trio modifié, relance la suggestion.").font(.caption).foregroundStyle(.orange) }
             }

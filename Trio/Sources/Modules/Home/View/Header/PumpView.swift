@@ -102,6 +102,8 @@ struct PumpView: View {
                     .accessibilityValue(Text(batteryAccessibilityValue))
                 }
 
+                IASiteGaugeBadge() // Trio IA+ : santé du site de perfusion
+
                 if let date = expiresAtDate {
                     PatchTimer(forDate: date)
                 }
