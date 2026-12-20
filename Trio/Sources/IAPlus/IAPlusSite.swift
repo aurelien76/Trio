@@ -424,6 +424,22 @@ struct IASiteView: View {
                 Text("Recalcul automatique 4 fois par jour, et dès qu'un amorçage de canule est fait depuis la pompe : c'est la même information que « Âge de la canule » dans les réglages de la pompe, donc les deux repartent à zéro ensemble. Le bouton « J'ai changé mon site » ne remet à 100 % que cette jauge : Trio ne peut pas modifier l'historique de la pompe.")
             }
 
+            // Les 3 phases d'un site, avec ce qui a été appris sur tes sites
+            Section {
+                IASitePhaseBar(gauge: gauge)
+                Text("1. Démarrage : les premières heures, la canule absorbe souvent mal et la boucle délivre plus d'insuline. C'est normal, ce n'est pas compté comme de l'usure.").font(.caption)
+                if let h = gauge?.startupH {
+                    Text(String(format: "Chez toi : environ %.0f h", h) + (gauge?.startupExcess.map { String(format: ", besoin %@%.0f %% par rapport à la phase stable.", $0 >= 0 ? "+" : "", $0 * 100) } ?? ".")).font(.caption).bold()
+                }
+                Text("2. Stable : le site absorbe bien. La référence est mesurée sur les 24 h qui suivent le démarrage.").font(.caption)
+                Text("3. Usure : le besoin de la boucle dérive par rapport à cette référence (15 % ou plus), ou la santé passe sous 60 %. C'est le moment de prévoir le changement.").font(.caption)
+                if let r = gauge?.needRise {
+                    Text(String(format: "Dérive actuelle : %@%.0f %% par rapport à la phase stable.", r >= 0 ? "+" : "", r * 100)).font(.caption).bold()
+                }
+            } header: { Text("Les 3 phases du site") } footer: {
+                Text("La durée du démarrage est apprise sur tes sites des 30 derniers jours : besoin de la boucle par tranche de 2 h comparé aux heures 16 à 40 du même site. Elle se met à jour à chaque recalcul.")
+            }
+
             Section {
                 Button {
                     IASiteMarkers.add()
@@ -496,5 +512,48 @@ struct IASiteView: View {
             }
         }
         .navigationTitle("Usure du site")
+    }
+}
+
+/// Barre en 3 couleurs : démarrage, stable, usure, avec la position actuelle du site
+struct IASitePhaseBar: View {
+    let gauge: IASiteGaugeResult?
+
+    var body: some View {
+        let start = gauge?.startupH ?? IASiteGauge.defaultStartupH
+        let life = max(start + 24, gauge?.lifeH ?? 72)
+        let total = life * 1.25
+        let age = min(total, gauge?.ageH ?? 0)
+        VStack(alignment: .leading, spacing: 4) {
+            GeometryReader { geo in
+                let w = geo.size.width
+                ZStack(alignment: .leading) {
+                    HStack(spacing: 0) {
+                        Rectangle().fill(Color.blue.opacity(0.6)).frame(width: w * start / total)
+                        Rectangle().fill(Color.green.opacity(0.6)).frame(width: w * (life - start) / total)
+                        Rectangle().fill(Color.orange.opacity(0.6))
+                    }
+                    .clipShape(Capsule())
+                    if gauge?.site != nil {
+                        Image(systemName: "arrowtriangle.down.fill")
+                            .font(.caption2)
+                            .offset(x: max(0, min(w - 8, w * age / total - 4)), y: -12)
+                    }
+                }
+            }
+            .frame(height: 12)
+            .padding(.top, 10)
+            HStack {
+                Text("Démarrage").foregroundStyle(.blue)
+                Spacer()
+                Text("Stable").foregroundStyle(.green)
+                Spacer()
+                Text("Usure").foregroundStyle(.orange)
+            }
+            .font(.caption2)
+            if let g = gauge, g.site != nil {
+                Text(String(format: "Tu es ici : %.0f h depuis la pose, phase %@.", g.ageH, g.phase ?? "inconnue")).font(.caption)
+            }
+        }
     }
 }
