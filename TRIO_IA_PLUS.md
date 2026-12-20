@@ -28,7 +28,7 @@ Trio IA+ ne touche ni au traitement du diabète ni à l'insuline.
 - Questions à l'IA spécialisée diabète, réponses courtes (constat, pourquoi, à faire).
 - Analyse des réglages basal, ratio, ISF, % du bolus et DIA, méthode détaillée, traçable et répétable, propositions limitées à 10 %.
 - Mémoire des repas.
-- Usure du site avec jauge (100 % neuf, 0 % usé), alerte facultative, lien avec l'amorce de canule de la pompe.
+- Usure du site en 3 phases (démarrage appris sur les sites précédents, stable, usure), jauge 100 % neuf à 0 % usé, alerte facultative, lien avec l'amorce de canule de la pompe.
 - Analyse du pompage (glycémie en yoyo) sur 90 jours, causes et leviers temporaires.
 - Bilan PDF pour le diabétologue, de 7 jours à 1 an ou dates au choix, tendances par semaine, données Nightscout au-delà de 90 jours.
 - Réglages IA (Claude, OpenAI, Gemini, Ollama local, toute API compatible OpenAI), bouton de test.
