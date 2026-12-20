@@ -1,9 +1,65 @@
 import Charts
 import CoreData
 import Foundation
+import RileyLinkBLEKit
 import SwiftUI
 
-// Trio IA+ : suivi de la pile de la pompe (courbe, consommation par jour, date estimée à 10 %)
+// Trio IA+ : suivi de la pile de la pompe et de la pile du RileyLink / OrangeLink
+// (courbe, consommation par jour, date estimée à 10 %)
+
+enum IABatteryKind {
+    case pump, riley
+    var title: String { self == .pump ? "Pile de la pompe" : "Pile du RileyLink" }
+    var markerKey: String { self == .pump ? "iaplus.batteryChanges" : "iaplus.rileyBatteryChanges" }
+}
+
+/// Journal de la pile du RileyLink / OrangeLink. Trio ne la garde pas, on la note nous-mêmes.
+/// Lecture demandée au RileyLink au plus toutes les 30 min, sur ses tops d'horloge.
+enum IARileyBattery {
+    private static let key = "iaplus.rileyBattery"
+    private static let lock = NSLock()
+    private static var lastRequest = Date.distantPast
+    private static var observers: [NSObjectProtocol] = []
+    static let changed = Notification.Name("iaplus.rileyBatteryChanged")
+
+    static var points: [IABatteryPoint] {
+        (UserDefaults.standard.array(forKey: key) as? [[Double]] ?? []).compactMap { a in
+            a.count == 2 ? IABatteryPoint(date: Date(timeIntervalSince1970: a[0]), percent: a[1]) : nil
+        }
+    }
+
+    static var latest: IABatteryPoint? { points.last }
+
+    static func record(_ pct: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        var arr = UserDefaults.standard.array(forKey: key) as? [[Double]] ?? []
+        let now = Date().timeIntervalSince1970
+        if let l = arr.last, l.count == 2, l[1] == Double(pct), now - l[0] < 30 * 60 { return }
+        arr.append([now, Double(pct)])
+        arr.removeAll { $0.first ?? 0 < now - 90 * 86400 }
+        UserDefaults.standard.set(arr, forKey: key)
+        DispatchQueue.main.async { Foundation.NotificationCenter.default.post(name: changed, object: nil) }
+    }
+
+    static func start() {
+        guard observers.isEmpty else { return }
+        let nc = Foundation.NotificationCenter.default
+        observers.append(nc.addObserver(forName: .DeviceBatteryLevelUpdated, object: nil, queue: nil) { note in
+            if let lvl = note.userInfo?[RileyLinkBluetoothDevice.batteryLevelKey] as? Int, (0 ... 100).contains(lvl) {
+                record(lvl)
+            }
+        })
+        observers.append(nc.addObserver(forName: .DeviceTimerDidTick, object: nil, queue: nil) { note in
+            guard let device = note.object as? RileyLinkDevice else { return }
+            lock.lock()
+            let due = Date().timeIntervalSince(lastRequest) > 30 * 60
+            if due { lastRequest = Date() }
+            lock.unlock()
+            if due { DispatchQueue.main.async { device.updateBatteryLevel() } }
+        })
+    }
+}
 
 struct IABatteryPoint: Identifiable {
     let date: Date
@@ -32,19 +88,29 @@ struct IABatteryReport {
 }
 
 enum IABatteryMarkers {
-    private static let key = "iaplus.batteryChanges"
-    static var dates: [Date] {
-        get { (UserDefaults.standard.array(forKey: key) as? [Double] ?? []).map { Date(timeIntervalSince1970: $0) }.sorted() }
-        set { UserDefaults.standard.set(newValue.map(\.timeIntervalSince1970), forKey: key) }
+    static func dates(_ k: IABatteryKind) -> [Date] {
+        (UserDefaults.standard.array(forKey: k.markerKey) as? [Double] ?? []).map { Date(timeIntervalSince1970: $0) }.sorted()
     }
 
-    static func add(_ d: Date = Date()) { dates = dates + [d] }
+    static func add(_ k: IABatteryKind, _ d: Date = Date()) {
+        UserDefaults.standard.set((dates(k) + [d]).map(\.timeIntervalSince1970), forKey: k.markerKey)
+    }
 }
 
 enum IABattery {
-    static func load() async -> IABatteryReport {
+    static func load(_ kind: IABatteryKind = .pump) async -> IABatteryReport {
+        let all: [IABatteryPoint]
+        if kind == .riley {
+            all = IARileyBattery.points
+        } else {
+            all = await pumpPoints()
+        }
+        return analyse(all, kind)
+    }
+
+    private static func pumpPoints() async -> [IABatteryPoint] {
         let ctx = CoreDataStack.shared.newTaskContext()
-        let all: [IABatteryPoint] = await ctx.perform {
+        return await ctx.perform {
             let r = NSFetchRequest<OpenAPS_Battery>(entityName: "OpenAPS_Battery")
             r.predicate = NSPredicate(format: "date > %@ AND display == YES", Date().addingTimeInterval(-90 * 86400) as NSDate)
             r.sortDescriptors = [NSSortDescriptor(key: "date", ascending: true)]
@@ -53,14 +119,18 @@ enum IABattery {
                 return IABatteryPoint(date: d, percent: b.percent)
             }
         }
+    }
+
+    private static func analyse(_ all: [IABatteryPoint], _ kind: IABatteryKind) -> IABatteryReport {
         guard !all.isEmpty else {
             return IABatteryReport(points: [], start: nil, current: nil, perDay: nil, eta10: nil, previous: [],
-                                   note: "Pas encore d'historique de pile enregistré par Trio.")
+                                   note: kind == .pump ? "Pas encore d'historique de pile enregistré par Trio."
+                                       : "Pas encore de niveau reçu du RileyLink. Il est lu toutes les 30 min environ, ou en ouvrant la fiche du RileyLink dans les réglages de la pompe.")
         }
         // Changements de pile : remontée d'au moins 15 points, ou date notée à la main
         var starts = [0]
         for i in 1 ..< all.count where all[i].percent >= all[i - 1].percent + 15 { starts.append(i) }
-        for m in IABatteryMarkers.dates {
+        for m in IABatteryMarkers.dates(kind) {
             if let i = all.firstIndex(where: { $0.date >= m }), !starts.contains(i) { starts.append(i) }
         }
         starts.sort()
@@ -102,6 +172,7 @@ enum IABattery {
 }
 
 struct IABatteryView: View {
+    var kind: IABatteryKind = .pump
     @State private var r: IABatteryReport?
 
     var body: some View {
@@ -139,7 +210,9 @@ struct IABatteryView: View {
                         .chartForegroundStyleScale(["Mesuré": Color.green, "Projection": Color.orange])
                         .chartYScale(domain: 0.0 ... 100.0)
                         .frame(height: 220)
-                        Text("Vert : mesures de la pompe. Orange : projection à la consommation moyenne jusqu'à 10 %.")
+                        Text(kind == .pump ? "Vert : mesures de la pompe." : "Vert : mesures du RileyLink.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        Text("Orange : projection à la consommation moyenne jusqu'à 10 %.")
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                 }
@@ -156,19 +229,21 @@ struct IABatteryView: View {
                 }
 
                 Section {
-                    Button("J'ai changé la pile maintenant") {
-                        IABatteryMarkers.add()
-                        Task { self.r = await IABattery.load() }
+                    Button(kind == .pump ? "J'ai changé la pile maintenant" : "J'ai rechargé ou changé la pile maintenant") {
+                        IABatteryMarkers.add(kind)
+                        Task { self.r = await IABattery.load(kind) }
                     }
                 } footer: {
-                    Text("Le changement de pile est détecté tout seul quand le niveau remonte. Le bouton sert si la détection l'a manqué. Les pourcentages viennent de la pompe : avec une pile lithium ils baissent par paliers, l'estimation s'affine avec le temps.")
+                    Text(kind == .pump
+                        ? "Le changement de pile est détecté tout seul quand le niveau remonte. Le bouton sert si la détection l'a manqué. Les pourcentages viennent de la pompe : avec une pile lithium ils baissent par paliers, l'estimation s'affine avec le temps."
+                        : "Niveau lu sur le RileyLink / OrangeLink environ toutes les 30 min, seulement quand Trio tourne. Une recharge ou un changement de pile est détecté tout seul quand le niveau remonte.")
                 }
             } else {
                 ProgressView()
             }
         }
-        .navigationTitle("Pile de la pompe")
-        .task { r = await IABattery.load() }
+        .navigationTitle(kind.title)
+        .task { r = await IABattery.load(kind) }
     }
 
     private func row(_ a: String, _ b: String) -> some View {
@@ -178,6 +253,7 @@ struct IABatteryView: View {
 
 /// Rend l'indicateur de pile de l'écran d'accueil cliquable
 struct IABatteryTap: ViewModifier {
+    var kind: IABatteryKind = .pump
     @State private var show = false
 
     func body(content: Content) -> some View {
@@ -185,9 +261,48 @@ struct IABatteryTap: ViewModifier {
             .buttonStyle(.plain)
             .sheet(isPresented: $show) {
                 NavigationStack {
-                    IABatteryView()
+                    IABatteryView(kind: kind)
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Fermer") { show = false } } }
                 }
             }
+    }
+}
+
+/// Pile du RileyLink / OrangeLink sur l'écran d'accueil, à côté de celle de la pompe.
+/// Affichée seulement si un niveau a été reçu dans les dernières 24 h.
+struct IARileyBatteryBadge: View {
+    @State private var p = IARileyBattery.latest
+    @State private var days: Double?
+
+    var body: some View {
+        Group {
+            if let p, Date().timeIntervalSince(p.date) < 24 * 3600 {
+                HStack(spacing: 4) {
+                    Image(systemName: "antenna.radiowaves.left.and.right")
+                        .font(.caption)
+                        .foregroundStyle(p.percent > 30 ? Color.green : p.percent > 15 ? Color.orange : Color.red)
+                    Text("\(Int(p.percent)) %")
+                        .font(.callout).fontWeight(.bold).fontDesign(.rounded)
+                    if let days {
+                        Text(days >= 1 ? String(format: "%.0f j", days) : String(format: "%.0f h", days * 24))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text("Pile du RileyLink"))
+                .accessibilityValue(Text("\(Int(p.percent)) %"))
+                .modifier(IABatteryTap(kind: .riley))
+            }
+        }
+        .onReceive(Foundation.NotificationCenter.default.publisher(for: IARileyBattery.changed)) { _ in
+            p = IARileyBattery.latest
+            Task { await estimate() }
+        }
+        .task { await estimate() }
+    }
+
+    private func estimate() async {
+        let r = await IABattery.load(.riley)
+        days = r.eta10.map { max(0, $0.timeIntervalSinceNow / 86400) }
     }
 }

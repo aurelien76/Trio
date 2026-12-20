@@ -368,6 +368,7 @@ enum IAPlusBoot {
     static func start() {
         guard !started else { return }
         started = true
+        IARileyBattery.start()
         observer = Foundation.NotificationCenter.default.addObserver(
             forName: .NSManagedObjectContextDidSave, object: nil, queue: .main
         ) { _ in

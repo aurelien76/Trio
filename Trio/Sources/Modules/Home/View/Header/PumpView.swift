@@ -91,6 +91,9 @@ struct PumpView: View {
 
                 if (battery.first?.display) != nil, let shouldBatteryDisplay = battery.first?.display, shouldBatteryDisplay {
                     HStack {
+                        Image(systemName: "candybarphone") // Trio IA+ : symbole pompe
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         Image(systemName: "battery.100")
                             .font(.callout)
                             .foregroundStyle(batteryColor)
@@ -103,6 +106,7 @@ struct PumpView: View {
                     .modifier(IABatteryTap()) // Trio IA+ : courbe et prévision de la pile
                 }
 
+                IARileyBatteryBadge() // Trio IA+ : pile du RileyLink / OrangeLink
                 IASiteGaugeBadge() // Trio IA+ : santé du site de perfusion
 
                 if let date = expiresAtDate {
