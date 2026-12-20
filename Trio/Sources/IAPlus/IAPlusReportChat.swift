@@ -41,6 +41,9 @@ struct IAPlusMenuView: View {
                 NavigationLink(destination: IASiteView()) {
                     Label("Usure du site", systemImage: "bandage")
                 }
+                NavigationLink(destination: IAOscillationView()) {
+                    Label("Pompage (yo-yo de la glycémie)", systemImage: "waveform.path.ecg")
+                }
                 NavigationLink(destination: IAReportView()) {
                     Label("Bilan pour le diabétologue", systemImage: "doc.richtext")
                 }
