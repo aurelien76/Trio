@@ -238,6 +238,10 @@ struct IADayRow: Identifiable {
 
 struct IAReportOptions {
     var days = 30
+    var custom = false
+    var from = Date().addingTimeInterval(-30 * 86400)
+    var to = Date()
+    var weekly = true
     var name = UserDefaults.standard.string(forKey: "iaplus.reportName") ?? ""
     var stats = true
     var agp = true
@@ -259,15 +263,27 @@ struct IAReportView: View {
 
     var body: some View {
         Form {
-            Section("Période") {
-                Picker("Durée", selection: $o.days) {
-                    ForEach([7, 14, 30, 60, 90], id: \.self) { Text("\($0) jours").tag($0) }
+            Section {
+                Toggle("Choisir les dates", isOn: $o.custom)
+                if o.custom {
+                    DatePicker("Du", selection: $o.from, in: ...o.to, displayedComponents: .date)
+                    DatePicker("Au", selection: $o.to, in: o.from ... Date(), displayedComponents: .date)
+                } else {
+                    Picker("Durée", selection: $o.days) {
+                        ForEach([7, 14, 30, 90], id: \.self) { Text("\($0) jours").tag($0) }
+                        Text("6 mois").tag(182)
+                        Text("1 an").tag(365)
+                    }
                 }
                 TextField("Nom affiché sur le bilan (facultatif)", text: $o.name)
                     .onChange(of: o.name) { UserDefaults.standard.set(o.name, forKey: "iaplus.reportName") }
             }
+            } header: { Text("Période") } footer: {
+                Text("Jusqu'à 90 jours, les données viennent de Trio. Au-delà, elles sont lues dans ton Nightscout (celui configuré dans Trio).")
+            }
             Section("Contenu") {
                 Toggle("Statistiques (TIR, GMI, CV…)", isOn: $o.stats)
+                Toggle("Tendances semaine par semaine", isOn: $o.weekly)
                 Toggle("Profil glycémique type (AGP)", isOn: $o.agp)
                 Toggle("Détail jour par jour", isOn: $o.daily)
                 Toggle("Hypoglycémies", isOn: $o.hypos)
@@ -313,18 +329,41 @@ struct IAReportView: View {
         building = true
         errorText = nil
         defer { building = false }
-        let ds = await IAData.load(days: o.days)
+        let cal = Calendar.current
+        let end = o.custom ? min(Date(), cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: o.to)) ?? Date()) : Date()
+        let start = o.custom ? cal.startOfDay(for: o.from) : end.addingTimeInterval(-Double(o.days) * 86400)
+        var opts = o
+        opts.days = max(1, Int((end.timeIntervalSince(start) / 86400).rounded()))
+        var ds: IADataset
+        if start < Date().addingTimeInterval(-89 * 86400) {
+            do { ds = try await IANightscout.dataset(from: start, to: end) } catch {
+                errorText = "Lecture Nightscout impossible : \(error.localizedDescription)"
+                return
+            }
+        } else {
+            let local = await IAData.load(days: Int(Date().timeIntervalSince(start) / 86400) + 1)
+            ds = local
+            ds = IADataset(from: start, to: end, glucose: local.glucose.filter { $0.date >= start && $0.date < end },
+                           carbs: local.carbs.filter { $0.date >= start && $0.date < end },
+                           boluses: local.boluses.filter { $0.date >= start && $0.date < end },
+                           loops: local.loops.filter { $0.date >= start && $0.date < end },
+                           tdd: local.tdd.filter { $0.date >= start && $0.date < end },
+                           siteChanges: local.siteChanges, pumpSiteChanges: local.pumpSiteChanges, profile: local.profile)
+        }
         guard !ds.glucose.isEmpty else { errorText = "Aucune donnée de glycémie sur la période."; return }
         var comment: String?
         if o.aiComment, CarbAISettings.isReady {
-            let ctx = IAStats(ds.glucose, days: Double(o.days)).text + "\n" + (IAAnalysisSettings.last?.summary ?? "")
+            let weeks = IAReportBuilder.weeks(ds).suffix(26).map { w in
+                String(format: "semaine du %@ : moy %.0f, TIR %.0f %%, <70 %.1f %%, >180 %.0f %%", IAFormat.dayOnly.string(from: w.start), w.stats.mean, w.stats.tir, w.stats.tbr70, w.stats.tar180)
+            }.joined(separator: "\n")
+            let ctx = IAStats(ds.glucose, days: Double(opts.days)).text + "\nTendances par semaine :\n" + weeks + "\n" + (IAAnalysisSettings.last?.summary ?? "")
             comment = try? await CarbAIService.chat(
                 system: IAPrompts.diabetesSystem,
-                messages: [(role: "user", text: "Rédige pour mon diabétologue un commentaire factuel de 5 à 8 phrases sur ces \(o.days) derniers jours (tendances, points forts, points à travailler). Pas de titre.\n\(ctx)")],
+                messages: [(role: "user", text: "Rédige pour mon diabétologue un commentaire factuel de 5 à 8 phrases sur la période du \(IAFormat.dayOnly.string(from: start)) au \(IAFormat.dayOnly.string(from: end)) (évolution au fil des semaines, points forts, points à travailler). Pas de titre.\n\(ctx)")],
                 maxTokens: 700
             )
         }
-        let pages = IAReportBuilder.pages(ds: ds, o: o, comment: comment)
+        let pages = IAReportBuilder.pages(ds: ds, o: opts, comment: comment)
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("Bilan Trio \(IAFormat.dayFile.string(from: Date())).pdf")
         var box = CGRect(x: 0, y: 0, width: 595, height: 842)
         guard let pdf = CGContext(file as CFURL, mediaBox: &box, nil) else { errorText = "Création du PDF impossible."; return }
@@ -449,6 +488,11 @@ enum IAReportBuilder {
         }
         if !p1.isEmpty { pages.append(AnyView(VStack(alignment: .leading, spacing: 16) { ForEach(p1.indices, id: \.self) { p1[$0] } })) }
 
+        // Tendances par semaine
+        if o.weekly, o.days >= 14 {
+            pages += weeklyPages(ds)
+        }
+
         // Page 2 : jour par jour, hypos
         var dayRows: [IADayRow] = []
         for k in (0 ..< o.days).reversed() {
@@ -547,6 +591,121 @@ enum IAReportBuilder {
                     }
                 }
                 .font(.system(size: 9))
+            ))
+        }
+        return pages
+    }
+
+    struct Week: Identifiable {
+        let start: Date
+        let stats: IAStats
+        let carbs: Double
+        let insulin: Double
+        var id: Date { start }
+    }
+
+    static func weeks(_ ds: IADataset) -> [Week] {
+        var cal = Calendar(identifier: .iso8601)
+        cal.timeZone = .current
+        var buckets: [Date: [IAGlucose]] = [:]
+        for g in ds.glucose {
+            if let w = cal.dateInterval(of: .weekOfYear, for: g.date)?.start { buckets[w, default: []].append(g) }
+        }
+        return buckets.keys.sorted().compactMap { w -> Week? in
+            let g = buckets[w]!
+            guard g.count > 288 else { return nil } // au moins une journée de mesures
+            let e = w.addingTimeInterval(7 * 86400)
+            return Week(start: w, stats: IAStats(g, days: 7),
+                        carbs: ds.carbs(from: w, to: e).reduce(0) { $0 + $1.carbs } / 7,
+                        insulin: ds.boluses(from: w, to: e).reduce(0) { $0 + $1.units } / 7)
+        }
+    }
+
+    struct WeekBand: Identifiable {
+        let id = UUID()
+        let start: Date
+        let band: String
+        let pct: Double
+    }
+
+    static func weeklyPages(_ ds: IADataset) -> [AnyView] {
+        let ws = weeks(ds)
+        guard ws.count >= 2 else { return [] }
+        var bands: [WeekBand] = []
+        for w in ws {
+            let s = w.stats
+            bands += [WeekBand(start: w.start, band: "1 <54", pct: s.tbr54), WeekBand(start: w.start, band: "2 54-69", pct: s.tbr70 - s.tbr54),
+                      WeekBand(start: w.start, band: "3 70-180", pct: s.tir), WeekBand(start: w.start, band: "4 181-250", pct: s.tar180 - s.tar250),
+                      WeekBand(start: w.start, band: "5 >250", pct: s.tar250)]
+        }
+        let first = ws.first!.stats, last = ws.last!.stats
+        let trend = String(format: "Première semaine : TIR %.0f %%, moyenne %.0f. Dernière semaine : TIR %.0f %%, moyenne %.0f (%+.0f points de TIR).",
+                           first.tir, first.mean, last.tir, last.mean, last.tir - first.tir)
+        var pages: [AnyView] = []
+        pages.append(AnyView(
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Tendances semaine par semaine").font(.system(size: 13, weight: .semibold))
+                Text(trend).font(.system(size: 9))
+                Text("Temps passé dans chaque zone (%)").font(.system(size: 10, weight: .medium))
+                Chart(bands) { b in
+                    BarMark(x: .value("Semaine", b.start, unit: .weekOfYear), y: .value("%", b.pct))
+                        .foregroundStyle(by: .value("Zone", b.band))
+                }
+                .chartForegroundStyleScale([
+                    "1 <54": Color(red: 0.6, green: 0, blue: 0), "2 54-69": .red, "3 70-180": .green,
+                    "4 181-250": .yellow, "5 >250": .orange
+                ])
+                .chartYScale(domain: 0.0 ... 100.0)
+                .frame(height: 210)
+                Text("Glycémie moyenne et GMI par semaine").font(.system(size: 10, weight: .medium))
+                Chart(ws) { w in
+                    LineMark(x: .value("Semaine", w.start, unit: .weekOfYear), y: .value("Moyenne", w.stats.mean))
+                        .foregroundStyle(.blue)
+                    PointMark(x: .value("Semaine", w.start, unit: .weekOfYear), y: .value("Moyenne", w.stats.mean))
+                        .foregroundStyle(.blue)
+                }
+                .frame(height: 150)
+                Text("Variabilité (CV) par semaine, objectif sous 36 %").font(.system(size: 10, weight: .medium))
+                Chart {
+                    ForEach(ws) { w in
+                        BarMark(x: .value("Semaine", w.start, unit: .weekOfYear), y: .value("CV", w.stats.cv))
+                            .foregroundStyle(w.stats.cv > 36 ? Color.orange : Color.teal)
+                    }
+                    RuleMark(y: .value("Objectif", 36)).lineStyle(StrokeStyle(dash: [4])).foregroundStyle(.gray)
+                }
+                .frame(height: 110)
+            }
+        ))
+        // Tableau, 24 semaines par page
+        for chunk in stride(from: 0, to: ws.count, by: 24).map({ Array(ws[$0 ..< min(ws.count, $0 + 24)]) }) {
+            pages.append(AnyView(
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Détail par semaine").font(.system(size: 13, weight: .semibold))
+                    Grid(alignment: .leading, horizontalSpacing: 9, verticalSpacing: 3) {
+                        GridRow {
+                            Text("Semaine du"); Text("Moy."); Text("GMI"); Text("CV"); Text("<54"); Text("<70")
+                            Text("70-180"); Text(">180"); Text(">250"); Text("Gluc./j"); Text("Ins./j")
+                        }.bold()
+                        ForEach(chunk) { w in
+                            GridRow {
+                                Text(IAFormat.dayOnly.string(from: w.start))
+                                Text(String(format: "%.0f", w.stats.mean))
+                                Text(String(format: "%.1f", w.stats.gmi))
+                                Text(String(format: "%.0f", w.stats.cv))
+                                Text(String(format: "%.1f", w.stats.tbr54))
+                                Text(String(format: "%.1f", w.stats.tbr70))
+                                Text(String(format: "%.0f", w.stats.tir))
+                                Text(String(format: "%.0f", w.stats.tar180))
+                                Text(String(format: "%.0f", w.stats.tar250))
+                                Text(String(format: "%.0f", w.carbs))
+                                Text(w.insulin > 0 ? String(format: "%.1f", w.insulin) : "-")
+                            }
+                        }
+                    }
+                    .font(.system(size: 8))
+                    Text("Pourcentages de temps. Glucides et insuline : moyenne par jour (bolus et SMB). GMI : estimation de l'HbA1c.")
+                        .font(.system(size: 7)).foregroundStyle(.gray)
+                }
             ))
         }
         return pages
