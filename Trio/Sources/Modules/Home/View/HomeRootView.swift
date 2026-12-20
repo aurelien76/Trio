@@ -93,12 +93,16 @@ extension Home {
                     state: state,
                     selection: $chartSelection
                 )
+                IAChartLassoOverlay() // Trio IA+ : zone entourée pour le chat IA
             }
             // enforce the zone budget; panes flex within it
             .frame(height: chartHeight)
             .overlay(alignment: .bottomTrailing) {
-                chartInfoButton
-                    .offset(x: 0, y: -18)
+                VStack(alignment: .trailing, spacing: 8) {
+                    IAChartAskButton() // Trio IA+
+                    chartInfoButton
+                }
+                .offset(x: 0, y: -18)
             }
             .overlay(alignment: .topLeading) {
                 if let profileName = state.activeTherapyProfileName {

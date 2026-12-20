@@ -170,6 +170,7 @@ struct MainChartView: View {
         .simultaneousGesture(panAndInspectGesture)
         .simultaneousGesture(magnifyGesture)
         .simultaneousGesture(TapGesture(count: 2).onEnded { cycleZoomPreset() })
+        .modifier(IAChartWindowReporter(scroll: scrollPosition, visible: visibleSeconds, width: viewportWidth)) // Trio IA+
         .onDisappear {
             momentumTask?.cancel()
             inspectHoldTask?.cancel()
