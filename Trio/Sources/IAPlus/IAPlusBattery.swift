@@ -30,6 +30,23 @@ enum IARileyBattery {
 
     static var latest: IABatteryPoint? { points.last }
 
+    private static let seenKey = "iaplus.rileySeen"
+    /// Dernière fois qu'un RileyLink / OrangeLink a été vu
+    static var lastSeen: Date? {
+        let t = UserDefaults.standard.double(forKey: seenKey)
+        return t > 0 ? Date(timeIntervalSince1970: t) : nil
+    }
+
+    private static func markSeen() {
+        let now = Date().timeIntervalSince1970
+        let old = UserDefaults.standard.double(forKey: seenKey)
+        guard now - old > 60 else { return }
+        UserDefaults.standard.set(now, forKey: seenKey)
+        if old == 0 || now - old > 24 * 3600 {
+            DispatchQueue.main.async { Foundation.NotificationCenter.default.post(name: changed, object: nil) }
+        }
+    }
+
     static func record(_ pct: Int) {
         lock.lock()
         defer { lock.unlock() }
@@ -50,14 +67,19 @@ enum IARileyBattery {
                 record(lvl)
             }
         })
-        observers.append(nc.addObserver(forName: .DeviceTimerDidTick, object: nil, queue: nil) { note in
-            guard let device = note.object as? RileyLinkDevice else { return }
-            lock.lock()
-            let due = Date().timeIntervalSince(lastRequest) > 30 * 60
-            if due { lastRequest = Date() }
-            lock.unlock()
-            if due { DispatchQueue.main.async { device.updateBatteryLevel() } }
-        })
+        // Le RileyLink signale une fin de session à chaque échange avec la pompe (boucle toutes les 5 min)
+        // et des tops d'horloge : on s'en sert pour savoir qu'il est là et lui demander sa pile.
+        for name in [Notification.Name.DeviceDidStartIdle, .DeviceTimerDidTick, .DeviceConnectionStateDidChange] {
+            observers.append(nc.addObserver(forName: name, object: nil, queue: nil) { note in
+                guard let device = note.object as? RileyLinkDevice else { return }
+                markSeen()
+                lock.lock()
+                let due = Date().timeIntervalSince(lastRequest) > 30 * 60
+                if due { lastRequest = Date() }
+                lock.unlock()
+                if due { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { device.updateBatteryLevel() } }
+            })
+        }
     }
 }
 
@@ -272,16 +294,22 @@ struct IABatteryTap: ViewModifier {
 /// Affichée seulement si un niveau a été reçu dans les dernières 24 h.
 struct IARileyBatteryBadge: View {
     @State private var p = IARileyBattery.latest
+    @State private var seen = IARileyBattery.lastSeen
     @State private var days: Double?
+
+    private var present: Bool {
+        let recent = [p?.date, seen].compactMap { $0 }.max()
+        return recent.map { Date().timeIntervalSince($0) < 24 * 3600 } ?? false
+    }
 
     var body: some View {
         Group {
-            if let p, Date().timeIntervalSince(p.date) < 24 * 3600 {
+            if present {
                 HStack(spacing: 4) {
                     Image(systemName: "antenna.radiowaves.left.and.right")
                         .font(.caption)
-                        .foregroundStyle(p.percent > 30 ? Color.green : p.percent > 15 ? Color.orange : Color.red)
-                    Text("\(Int(p.percent)) %")
+                        .foregroundStyle(p.map { $0.percent > 30 ? Color.green : $0.percent > 15 ? Color.orange : Color.red } ?? Color.secondary)
+                    Text(p.map { "\(Int($0.percent)) %" } ?? "… %")
                         .font(.callout).fontWeight(.bold).fontDesign(.rounded)
                     if let days {
                         Text(days >= 1 ? String(format: "%.0f j", days) : String(format: "%.0f h", days * 24))
@@ -290,12 +318,13 @@ struct IARileyBatteryBadge: View {
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text("Pile du RileyLink"))
-                .accessibilityValue(Text("\(Int(p.percent)) %"))
+                .accessibilityValue(Text(p.map { "\(Int($0.percent)) %" } ?? "inconnu"))
                 .modifier(IABatteryTap(kind: .riley))
             }
         }
         .onReceive(Foundation.NotificationCenter.default.publisher(for: IARileyBattery.changed)) { _ in
             p = IARileyBattery.latest
+            seen = IARileyBattery.lastSeen
             Task { await estimate() }
         }
         .task { await estimate() }
