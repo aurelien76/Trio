@@ -89,25 +89,28 @@ struct PumpView: View {
                     .accessibilityValue(Text(reservoirAccessibilityValue))
                 }
 
-                if (battery.first?.display) != nil, let shouldBatteryDisplay = battery.first?.display, shouldBatteryDisplay {
-                    HStack {
-                        Image(systemName: "candybarphone") // Trio IA+ : symbole pompe
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Image(systemName: "battery.100")
-                            .font(.callout)
-                            .foregroundStyle(batteryColor)
-                        Text(((battery.first?.percent ?? 100) / 100).formatted(.wholePercent))
-                            .font(.callout).fontWeight(.bold).fontDesign(.rounded)
+                // Trio IA+ : piles et site regroupés, plus serrés en hauteur
+                VStack(alignment: .leading, spacing: 6) {
+                    if (battery.first?.display) != nil, let shouldBatteryDisplay = battery.first?.display, shouldBatteryDisplay {
+                        HStack {
+                            Image(systemName: "candybarphone") // Trio IA+ : symbole pompe
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "battery.100")
+                                .font(.callout)
+                                .foregroundStyle(batteryColor)
+                            Text(((battery.first?.percent ?? 100) / 100).formatted(.wholePercent))
+                                .font(.callout).fontWeight(.bold).fontDesign(.rounded)
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text("Pump battery"))
+                        .accessibilityValue(Text(batteryAccessibilityValue))
+                        .modifier(IABatteryTap()) // Trio IA+ : courbe et prévision de la pile
                     }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Text("Pump battery"))
-                    .accessibilityValue(Text(batteryAccessibilityValue))
-                    .modifier(IABatteryTap()) // Trio IA+ : courbe et prévision de la pile
-                }
 
-                IARileyBatteryBadge() // Trio IA+ : pile du RileyLink / OrangeLink
-                IASiteGaugeBadge() // Trio IA+ : santé du site de perfusion
+                    IARileyBatteryBadge() // Trio IA+ : pile du RileyLink / OrangeLink
+                    IASiteGaugeBadge() // Trio IA+ : santé du site de perfusion
+                }
 
                 if let date = expiresAtDate {
                     PatchTimer(forDate: date)
