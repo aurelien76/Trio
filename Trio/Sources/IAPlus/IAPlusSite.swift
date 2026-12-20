@@ -97,11 +97,23 @@ struct IASiteGaugeResult: Codable {
     let source: String
     let ageH: Double
     let lifeH: Double
-    let needRise: Double? // hausse du besoin de la boucle sur 12 h par rapport au 1er jour
+    let needRise: Double? // hausse du besoin de la boucle sur 12 h par rapport à la phase stable
     let cvRecent: Double?
     let cvDay1: Double?
     let computedAt: Date
     let lines: [String]
+    // 3 phases : Démarrage, Stable, Usure
+    var phase: String? = nil
+    var startupH: Double? = nil
+    var startupExcess: Double? = nil
+}
+
+/// Démarrage habituel d'un site, appris sur les sites précédents
+struct IASiteStartup {
+    let hours: Double // durée de la phase de démarrage
+    let excess: Double? // surplus d'insuline délivré par la boucle pendant ce démarrage
+    let stableRatio: Double? // besoin habituel en phase stable (délivré / basal)
+    let sites: Int
 }
 
 extension Notification.Name {
@@ -111,6 +123,7 @@ extension Notification.Name {
 enum IASiteGauge {
     private static let key = "iaplus.siteGauge"
     private static var running = false
+    static let defaultStartupH = 10.0
 
     static var last: IASiteGaugeResult? {
         get {
@@ -140,28 +153,80 @@ enum IASiteGauge {
         }
     }
 
-    /// Recalcule 4 fois par jour (toutes les 6 h), ou tout de suite si un nouveau site est détecté
+    /// Recalcule 4 fois par jour (toutes les 6 h), ou tout de suite si un nouveau site est détecté.
+    /// Pendant la phase de démarrage, recalcule toutes les 2 h pour suivre la fin du démarrage.
     static func refreshIfStale() {
         guard !running else { return }
         Task.detached(priority: .background) {
             let pump = await latestPumpSite()
             let manual = IASiteMarkers.dates.last
             let newest = [pump, manual].compactMap { $0 }.max()
-            if let l = last, Date().timeIntervalSince(l.computedAt) < 6 * 3600 {
-                var sameSite = true
-                if let n = newest {
-                    if let ls = l.site { sameSite = n.timeIntervalSince(ls) < 6 * 3600 } else { sameSite = false }
+            if let l = last {
+                let period: Double = l.phase == "Démarrage" ? 2 * 3600 : 6 * 3600
+                if Date().timeIntervalSince(l.computedAt) < period {
+                    var sameSite = true
+                    if let n = newest {
+                        if let ls = l.site { sameSite = n.timeIntervalSince(ls) < 6 * 3600 } else { sameSite = false }
+                    }
+                    if sameSite { return }
                 }
-                if sameSite { return }
             }
             _ = await refresh()
         }
     }
 
+    private static func median(_ v: [Double]) -> Double? {
+        guard !v.isEmpty else { return nil }
+        let s = v.sorted()
+        return s.count % 2 == 1 ? s[s.count / 2] : (s[s.count / 2 - 1] + s[s.count / 2]) / 2
+    }
+
+    /// Apprend le démarrage habituel : pour chaque site passé, besoin de la boucle par tranche de 2 h
+    /// comparé à sa phase stable (16 h à 40 h). Le démarrage s'arrête quand le besoin médian revient
+    /// à moins de 10 % au-dessus du stable et y reste.
+    static func learnStartup(_ ds: IADataset, now: Date) -> IASiteStartup {
+        let sites = ds.siteChanges.sorted()
+        var bins = Array(repeating: [Double](), count: 9) // 0-2 h … 16-18 h
+        var stables: [Double] = []
+        var used = 0
+        for (i, s) in sites.enumerated() {
+            let next = i + 1 < sites.count ? sites[i + 1] : now
+            guard next.timeIntervalSince(s) >= 40 * 3600,
+                  let st = IASiteWear.ratio(ds, s.addingTimeInterval(16 * 3600), s.addingTimeInterval(40 * 3600)), st > 0
+            else { continue }
+            used += 1
+            stables.append(st)
+            for k in 0 ..< 9 {
+                if let r = IASiteWear.ratio(ds, s.addingTimeInterval(Double(2 * k) * 3600), s.addingTimeInterval(Double(2 * k + 2) * 3600)) {
+                    bins[k].append(r / st)
+                }
+            }
+        }
+        guard used >= 2 else {
+            return IASiteStartup(hours: defaultStartupH, excess: nil, stableRatio: median(stables), sites: used)
+        }
+        let med = bins.map { median($0) }
+        var endBin = 0
+        for k in 0 ..< 9 {
+            if let m = med[k], m > 1.10 { endBin = k + 1 }
+        }
+        let hours = min(16, max(2, Double(endBin * 2)))
+        var ex: [Double] = []
+        for (i, s) in sites.enumerated() {
+            let next = i + 1 < sites.count ? sites[i + 1] : now
+            guard next.timeIntervalSince(s) >= 40 * 3600,
+                  let st = IASiteWear.ratio(ds, s.addingTimeInterval(16 * 3600), s.addingTimeInterval(40 * 3600)), st > 0,
+                  let r = IASiteWear.ratio(ds, s, s.addingTimeInterval(hours * 3600))
+            else { continue }
+            ex.append(r / st - 1)
+        }
+        return IASiteStartup(hours: hours, excess: median(ex), stableRatio: median(stables), sites: used)
+    }
+
     @discardableResult static func refresh() async -> IASiteGaugeResult {
         running = true
         defer { running = false }
-        let ds = await IAData.load(days: 8)
+        let ds = await IAData.load(days: 30)
         let now = Date()
         let lifeH: Double = {
             if let sd = IAAnalysisSettings.last?.siteDays, let d1 = sd.first?.loopRatio,
@@ -173,10 +238,11 @@ enum IASiteGauge {
         }()
         guard let site = ds.siteChanges.last else {
             let r = IASiteGaugeResult(score: nil, site: nil, source: "inconnu", ageH: 0, lifeH: lifeH, needRise: nil, cvRecent: nil,
-                                      cvDay1: nil, computedAt: now, lines: ["Aucun changement de site connu sur 8 jours."])
+                                      cvDay1: nil, computedAt: now, lines: ["Aucun changement de site connu sur 30 jours."])
             last = r
             return r
         }
+        let st = learnStartup(ds, now: now)
         let fromPump = ds.pumpSiteChanges.contains { abs($0.timeIntervalSince(site)) < 6 * 3600 }
         let source = fromPump ? "amorçage de canule par la pompe" : "noté à la main"
         let ageH = now.timeIntervalSince(site) / 3600
@@ -191,35 +257,65 @@ enum IASiteGauge {
             let h = Int(now.timeIntervalSince(pp) / 3600)
             lines.append("Âge de la canule selon la pompe (dernier amorçage) : \(h / 24) j \(h % 24) h.")
         } else {
-            lines.append("Aucun amorçage de canule vu dans l'historique de la pompe sur 8 jours.")
+            lines.append("Aucun amorçage de canule vu dans l'historique de la pompe sur 30 jours.")
         }
+        if st.sites >= 2 {
+            var t = String(format: "Démarrage habituel appris sur %d sites : %.0f h", st.sites, st.hours)
+            if let e = st.excess { t += String(format: ", besoin %@%.0f %% par rapport à la phase stable", e >= 0 ? "+" : "", e * 100) }
+            lines.append(t + ".")
+        } else {
+            lines.append(String(format: "Démarrage habituel : %.0f h par défaut (pas encore assez de sites complets pour l'apprendre).", st.hours))
+        }
+
+        // Phase 1 : démarrage. Le surplus de besoin est normal, il n'est pas compté comme de l'usure.
+        if ageH < st.hours {
+            lines.append(String(format: "Phase 1, démarrage : encore environ %.0f h. Un besoin plus élevé est habituel, ce n'est pas de l'usure.",
+                                max(0, st.hours - ageH)))
+            if ageH >= 2, let now2 = IASiteWear.ratio(ds, site, now), let ref = st.stableRatio {
+                lines.append(String(format: "Depuis la pose, la boucle délivre %.0f %% du basal, contre %.0f %% en phase stable habituelle.",
+                                    now2 * 100, ref * 100))
+            }
+            lines.append("Calcul : site neuf, score 100 % pendant le démarrage.")
+            let r = IASiteGaugeResult(score: 100, site: site, source: source, ageH: ageH, lifeH: lifeH, needRise: nil, cvRecent: nil,
+                                      cvDay1: nil, computedAt: now, lines: lines, phase: "Démarrage", startupH: st.hours,
+                                      startupExcess: st.excess)
+            last = r
+            return r
+        }
+
+        // Phases 2 et 3 : référence prise juste après le démarrage (24 h), comparée aux 12 dernières heures
+        let refStart = site.addingTimeInterval(st.hours * 3600)
+        let refEnd = site.addingTimeInterval((st.hours + 24) * 3600)
         let ageScore = 1 - min(1, max(0, (ageH - 24) / max(24, lifeH)))
         lines.append(String(format: "Âge : %.0f %% (durée de vie habituelle %.0f h).", ageScore * 100, lifeH))
         var needScore = ageScore, stabScore = 1.0
         var rise: Double?, cvR: Double?, cv1: Double?
-        if ageH >= 30,
-           let base = IASiteWear.ratio(ds, site.addingTimeInterval(2 * 3600), site.addingTimeInterval(26 * 3600)),
+        if ageH >= st.hours + 24,
+           let base = IASiteWear.ratio(ds, refStart, refEnd),
            let recent = IASiteWear.ratio(ds, now.addingTimeInterval(-12 * 3600), now)
         {
             rise = recent / base - 1
             needScore = 1 - min(1, max(0, rise! / 0.4))
-            lines.append(String(format: "Absorption : %.0f %% (la boucle délivre %.0f %% du basal sur 12 h contre %.0f %% le 1er jour).",
+            lines.append(String(format: "Absorption : %.0f %% (la boucle délivre %.0f %% du basal sur 12 h contre %.0f %% juste après le démarrage).",
                                 needScore * 100, recent * 100, base * 100))
         } else {
-            lines.append(ageH < 30 ? "Absorption : pas encore comparable au 1er jour." : "Absorption : pas assez de données, l'âge est utilisé à la place.")
+            lines.append("Absorption : référence de la phase stable en cours de mesure (24 h après le démarrage).")
         }
-        if ageH >= 30, let a = cv(site.addingTimeInterval(2 * 3600), site.addingTimeInterval(26 * 3600)),
-           let b = cv(now.addingTimeInterval(-12 * 3600), now)
-        {
+        if ageH >= st.hours + 24, let a = cv(refStart, refEnd), let b = cv(now.addingTimeInterval(-12 * 3600), now) {
             cv1 = a
             cvR = b
             stabScore = 1 - min(1, max(0, (b - a) / 15))
-            lines.append(String(format: "Stabilité : %.0f %% (variabilité %.0f %% sur 12 h contre %.0f %% le 1er jour).", stabScore * 100, b, a))
+            lines.append(String(format: "Stabilité : %.0f %% (variabilité %.0f %% sur 12 h contre %.0f %% après le démarrage).", stabScore * 100, b, a))
         }
-        let score = ageH < 6 ? 100 : Int((100 * (0.4 * ageScore + 0.4 * needScore + 0.2 * stabScore)).rounded())
+        let score = Int((100 * (0.4 * ageScore + 0.4 * needScore + 0.2 * stabScore)).rounded())
+        let worn = (rise ?? 0) >= 0.15 || score < 60
+        let phase = worn ? "Usure" : "Stable"
+        lines.append(worn
+            ? "Phase 3, usure : le besoin dérive par rapport à la phase stable."
+            : "Phase 2, stable : pas de dérive notable.")
         lines.append("Calcul : 40 % âge + 40 % absorption + 20 % stabilité = \(score) %.")
         let r = IASiteGaugeResult(score: score, site: site, source: source, ageH: ageH, lifeH: lifeH, needRise: rise, cvRecent: cvR,
-                                  cvDay1: cv1, computedAt: now, lines: lines)
+                                  cvDay1: cv1, computedAt: now, lines: lines, phase: phase, startupH: st.hours, startupExcess: st.excess)
         last = r
         return r
     }
@@ -238,10 +334,10 @@ struct IASiteGaugeBadge: View {
     var body: some View {
         Button { show = true } label: {
             HStack {
-                Image(systemName: "bandage.fill")
+                Image(systemName: result?.phase == "Démarrage" ? "hourglass" : "bandage.fill")
                     .font(.callout)
-                    .foregroundStyle(IASiteGauge.color(result?.score))
-                Text(result?.score.map { "\($0) %" } ?? "Site ?")
+                    .foregroundStyle(result?.phase == "Démarrage" ? Color.blue : IASiteGauge.color(result?.score))
+                Text(result?.phase == "Démarrage" ? "Démarrage" : (result?.score.map { "\($0) %" } ?? "Site ?"))
                     .font(.callout).fontWeight(.bold).fontDesign(.rounded)
                     .foregroundStyle(.primary)
             }
@@ -311,7 +407,7 @@ struct IASiteView: View {
                     .tint(IASiteGauge.color(gauge?.score))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(gauge?.score.map { "Santé du site : \($0) %" } ?? "Santé du site inconnue").font(.headline)
-                        Text("100 % = neuf, 0 % = usé ou instable").font(.caption).foregroundStyle(.secondary)
+                        Text(gauge?.phase.map { "Phase : \($0)" } ?? "100 % = neuf, 0 % = usé ou instable").font(.caption).foregroundStyle(.secondary)
                         if let g = gauge { Text("Calculé le \(IAFormat.dayTime.string(from: g.computedAt))").font(.caption2).foregroundStyle(.secondary) }
                     }
                 }

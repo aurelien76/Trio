@@ -972,6 +972,13 @@ enum InsulinAIService {
             let manualSite = IASiteMarkers.dates.last
             if let site = [pumpSite, manualSite].compactMap({ $0 }).max() {
                 out["dernier_changement_site_heures"] = Int(now.timeIntervalSince(site) / 3600)
+                if let g = IASiteGauge.last, let gs = g.site, abs(gs.timeIntervalSince(site)) < 6 * 3600, let ph = g.phase {
+                    var info: [String: Any] = ["phase": ph, "sante_pct": g.score ?? -1]
+                    if let h = g.startupH { info["duree_demarrage_habituelle_h"] = Int(h) }
+                    if let e = g.startupExcess { info["surplus_besoin_demarrage_pct"] = Int((e * 100).rounded()) }
+                    if let r = g.needRise { info["derive_besoin_vs_phase_stable_pct"] = Int((r * 100).rounded()) }
+                    out["site_perfusion"] = info
+                }
             } else {
                 out["dernier_changement_site_heures"] = "inconnu (plus de 4 jours ou non enregistré)"
             }
@@ -1004,7 +1011,8 @@ enum InsulinAIService {
     - N'augmente jamais si la glycémie est sous la cible, prévue sous la cible, ou en baisse.
     - Sois prudent : en cas de doute, va vers moins d'insuline.
     - Signale tous les facteurs pertinents que tu repères, sans te limiter à une liste. Exemples : sport détecté (récent, en cours ou noté),
-      activité inhabituelle (pas), fréquence cardiaque élevée au repos (maladie, stress, fatigue), maladie probable, usure du site,
+      activité inhabituelle (pas), fréquence cardiaque élevée au repos (maladie, stress, fatigue), maladie probable, site de perfusion \
+      (3 phases : Démarrage où un besoin plus élevé est habituel et n'est pas de l'usure, Stable, puis Usure où le besoin dérive),
       résistance ou forte sensibilité (autosens, tendances des derniers jours), habitudes à cette heure (phénomène de l'aube, repas récurrents),
       repas gras ou protéiné, hypos récentes, glucides ou bolus récents oubliés, alcool, chaleur, cycle, notes de l'utilisateur.
     - Appuie chaque facteur sur une donnée précise, et indique s'il pousse vers plus (+) ou moins (-) d'insuline.
