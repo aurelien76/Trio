@@ -277,7 +277,6 @@ struct IAReportView: View {
                 }
                 TextField("Nom affiché sur le bilan (facultatif)", text: $o.name)
                     .onChange(of: o.name) { UserDefaults.standard.set(o.name, forKey: "iaplus.reportName") }
-            }
             } header: { Text("Période") } footer: {
                 Text("Jusqu'à 90 jours, les données viennent de Trio. Au-delà, elles sont lues dans ton Nightscout (celui configuré dans Trio).")
             }
