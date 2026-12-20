@@ -239,8 +239,8 @@ struct IAChartChatPanel: View {
         }
         do {
             let a = try await CarbAIService.chat(
-                system: IAPrompts.diabetesSystem + "\nRéponds en 4 à 8 phrases, concentrées sur la zone demandée.",
-                messages: history, maxTokens: 900
+                system: IAPrompts.chatSystem + "\nConcentre-toi sur la zone demandée.",
+                messages: history, maxTokens: 500
             )
             messages.append(IAChatMessage(role: "assistant", text: a.trimmingCharacters(in: .whitespacesAndNewlines)))
         } catch {

@@ -21,6 +21,16 @@ enum IAPrompts {
     et rappelle les gestes de sécurité et d'appeler un médecin.
     - Toutes les glycémies fournies sont en mg/dL.
     """
+
+    /// Format court pour les chats : constat, pourquoi, quoi faire.
+    static let chatSystem = diabetesSystem + """
+
+    Format de réponse obligatoire, court, sans introduction ni conclusion, 80 mots maximum :
+    **Constat** une ou deux lignes avec les heures et valeurs clés.
+    **Pourquoi** la cause la plus probable, éventuellement une seconde.
+    **À faire** une à trois suggestions concrètes, une par ligne.
+    Pas de rappel général ni de mise en garde sauf danger réel. Si l'utilisateur demande plus de détails, développe.
+    """
 }
 
 // MARK: - Menu principal Trio IA+
@@ -218,7 +228,7 @@ struct IAChatView: View {
             }
         }
         do {
-            let a = try await CarbAIService.chat(system: IAPrompts.diabetesSystem, messages: history)
+            let a = try await CarbAIService.chat(system: IAPrompts.chatSystem, messages: history, maxTokens: 600)
             messages.append(IAChatMessage(role: "assistant", text: a.trimmingCharacters(in: .whitespacesAndNewlines)))
         } catch {
             messages.append(IAChatMessage(role: "assistant", text: "Erreur : \(error.localizedDescription)"))
