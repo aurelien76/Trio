@@ -100,6 +100,7 @@ struct PumpView: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text("Pump battery"))
                     .accessibilityValue(Text(batteryAccessibilityValue))
+                    .modifier(IABatteryTap()) // Trio IA+ : courbe et prévision de la pile
                 }
 
                 IASiteGaugeBadge() // Trio IA+ : santé du site de perfusion

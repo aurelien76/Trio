@@ -187,6 +187,12 @@ enum IASiteGauge {
             return sqrt(v.map { ($0 - m) * ($0 - m) }.reduce(0, +) / Double(v.count)) / m * 100
         }
         var lines = ["Site posé le \(IAFormat.dayTime.string(from: site)) (\(source)), il y a \(Int(ageH)) h."]
+        if let pp = ds.pumpSiteChanges.last {
+            let h = Int(now.timeIntervalSince(pp) / 3600)
+            lines.append("Âge de la canule selon la pompe (dernier amorçage) : \(h / 24) j \(h % 24) h.")
+        } else {
+            lines.append("Aucun amorçage de canule vu dans l'historique de la pompe sur 8 jours.")
+        }
         let ageScore = 1 - min(1, max(0, (ageH - 24) / max(24, lifeH)))
         lines.append(String(format: "Âge : %.0f %% (durée de vie habituelle %.0f h).", ageScore * 100, lifeH))
         var needScore = ageScore, stabScore = 1.0
@@ -318,7 +324,7 @@ struct IASiteView: View {
                     }
                 } label: { HStack { Text("Recalculer maintenant"); Spacer(); if refreshing { ProgressView() } } }
             } header: { Text("Santé du site") } footer: {
-                Text("Recalcul automatique 4 fois par jour, et dès qu'un amorçage de canule est fait depuis la pompe. Si l'amorçage n'a pas été vu, utilise « J'ai changé mon site » ci-dessous pour repartir à 100 %.")
+                Text("Recalcul automatique 4 fois par jour, et dès qu'un amorçage de canule est fait depuis la pompe : c'est la même information que « Âge de la canule » dans les réglages de la pompe, donc les deux repartent à zéro ensemble. Le bouton « J'ai changé mon site » ne remet à 100 % que cette jauge : Trio ne peut pas modifier l'historique de la pompe.")
             }
 
             Section {
