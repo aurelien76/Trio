@@ -326,20 +326,28 @@ enum IASiteGauge {
         // Phases 2 et 3 : référence prise juste après le démarrage (24 h), comparée aux 12 dernières heures
         let refStart = site.addingTimeInterval(st.hours * 3600)
         let refEnd = site.addingTimeInterval((st.hours + 24) * 3600)
-        let ageScore = 1 - min(1, max(0, (ageH - 24) / max(24, lifeH)))
-        lines.append(String(format: "Âge : %.0f %% (durée de vie habituelle %.0f h).", ageScore * 100, lifeH))
-        var needScore = ageScore, stabScore = 1.0
+        // Âge : 100 % à la fin du démarrage, 60 % au début d'usure habituel, 0 % à 1,5 fois cette durée
+        let ageScore: Double = {
+            let start = st.hours, wear = max(start + 12, lifeH)
+            if ageH <= wear { return 1 - 0.4 * max(0, ageH - start) / (wear - start) }
+            return max(0, 0.6 - 0.6 * (ageH - wear) / (0.5 * wear))
+        }()
+        lines.append(String(format: "Âge : %.0f %% (usure habituelle vers %.0f h, 60 %% à ce moment-là).", ageScore * 100, lifeH))
+        var needScore = 1.0, stabScore = 1.0
         var rise: Double?, cvR: Double?, cv1: Double?
-        if ageH >= st.hours + 24,
-           let base = IASiteWear.ratio(ds, refStart, refEnd),
-           let recent = IASiteWear.ratio(ds, now.addingTimeInterval(-12 * 3600), now)
-        {
+        // Absorption : 12 dernières heures comparées à la phase stable de ce site si elle est mesurée (24 h après le démarrage),
+        // sinon à la phase stable habituelle de tes sites précédents.
+        let ownBase = ageH >= st.hours + 24 ? IASiteWear.ratio(ds, refStart, refEnd) : nil
+        let base = ownBase ?? st.stableRatio
+        let from = max(refStart, now.addingTimeInterval(-12 * 3600))
+        if ageH >= st.hours + 6, let base, base > 0, let recent = IASiteWear.ratio(ds, from, now) {
             rise = recent / base - 1
             needScore = 1 - min(1, max(0, rise! / 0.4))
-            lines.append(String(format: "Absorption : %.0f %% (la boucle délivre %.0f %% du basal sur 12 h contre %.0f %% juste après le démarrage).",
-                                needScore * 100, recent * 100, base * 100))
+            lines.append(String(format: "Absorption : %.0f %% (la boucle délivre %.0f %% du basal ces dernières heures contre %.0f %% %@).",
+                                needScore * 100, recent * 100, base * 100,
+                                ownBase != nil ? "juste après le démarrage" : "en phase stable sur tes sites précédents"))
         } else {
-            lines.append("Absorption : référence de la phase stable en cours de mesure (24 h après le démarrage).")
+            lines.append("Absorption : pas encore assez de données depuis la fin du démarrage.")
         }
         if ageH >= st.hours + 24, let a = cv(refStart, refEnd), let b = cv(now.addingTimeInterval(-12 * 3600), now) {
             cv1 = a
