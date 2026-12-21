@@ -647,11 +647,14 @@ struct IASiteGaugeBadge: View {
                     .font(.callout)
                     .foregroundStyle(result?.phase == "Démarrage" ? Color.blue : IASiteGauge.color(result?.score))
                 // Efficacité par rapport à la normale (sinon santé selon l'âge)
-                Text(result?.phase == "Démarrage" ? (result?.efficiency.map { "Démarrage \(Int($0.rounded())) %" } ?? "Démarrage")
+                // Démarrage : sablier + efficacité du démarrage (ou « démarr. »), sur une seule ligne
+                Text(result?.phase == "Démarrage" ? (result?.efficiency.map { "\(Int($0.rounded())) %" } ?? "démarr.")
                     : (result?.efficiency.map { "\(Int($0.rounded())) %" } ?? result?.score.map { "\($0) %" } ?? "Site ?"))
                     .font(.callout).fontWeight(.bold).fontDesign(.rounded)
                     .foregroundStyle(.primary)
-                if let r0 = result?.remainingH, let at = result?.computedAt, result?.site != nil {
+                    .lineLimit(1)
+                    .fixedSize()
+                if let r0 = result?.remainingH, let at = result?.computedAt, result?.site != nil, result?.phase != "Démarrage" {
                     let rem = max(0, r0 - Date().timeIntervalSince(at) / 3600)
                     Text(rem <= 0 ? "à changer" : IASiteGauge.fmt(rem))
                         .font(.caption).bold()
