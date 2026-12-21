@@ -116,6 +116,12 @@ struct IASiteGaugeResult: Codable {
     var trendPerH: Double? = nil
     var refSites: Int? = nil
     var series: [[Double]]? = nil // [date, efficacité]
+    var healthSeries: [[Double]]? = nil // [date, santé globale]
+    var cvSeries: [[Double]]? = nil // [date, variabilité glycémique %]
+    var normalCV: Double? = nil
+    var cvNow: Double? = nil
+    var ageHealthNow: Double? = nil
+    var effHealthNow: Double? = nil
     var past: [IASitePast]? = nil
 }
 
@@ -324,6 +330,14 @@ enum IASiteGauge {
         return out
     }
 
+    /// Variabilité glycémique (coefficient de variation, %) sur [a, b]
+    static func cv(_ ds: IADataset, _ a: Date, _ b: Date) -> Double? {
+        let v = ds.glucose(from: a, to: b).map(\.value)
+        guard v.count > 36 else { return nil }
+        let m = v.reduce(0, +) / Double(v.count)
+        return sqrt(v.map { ($0 - m) * ($0 - m) }.reduce(0, +) / Double(v.count)) / m * 100
+    }
+
     /// Pente (points d'efficacité par heure) par moindres carrés
     private static func slope(_ pts: [(t: Date, e: Double)]) -> Double? {
         guard pts.count >= 4, let f = pts.first, let l = pts.last, l.t.timeIntervalSince(f.t) >= 8 * 3600 else { return nil }
@@ -424,6 +438,8 @@ enum IASiteGauge {
             r.wornEff = thr
             r.refSites = refSites
             r.past = past
+            r.ageHealthNow = ageH100
+            r.healthSeries = [[site.timeIntervalSince1970, 100], [now.timeIntervalSince1970, 100]]
             last = r
             return r
         }
@@ -469,6 +485,16 @@ enum IASiteGauge {
                 lines.append(String(format: "Tes sites précédents : seuil d'usure atteint vers %@ (médiane de %d sites sur %d).", fmt(m), reached.count, past.count))
             }
         }
+        // Séries pour les graphiques : santé globale, variabilité glycémique (indicative, non comptée)
+        var hSeries: [[Double]] = [[site.timeIntervalSince1970, 100]]
+        for p in effPts {
+            hSeries.append([p.t.timeIntervalSince1970, min(effHealth(p.e), ageHealth(p.t.timeIntervalSince(site) / 3600))])
+        }
+        hSeries.append([now.timeIntervalSince1970, health])
+        let cvS: [[Double]] = cur.compactMap { p in cv(ds, p.t.addingTimeInterval(-12 * 3600), p.t).map { [p.t.timeIntervalSince1970, $0] } }
+        let normalCV = med(pastRaw.compactMap { p in
+            cv(ds, p.start.addingTimeInterval(st.hours * 3600), p.start.addingTimeInterval((st.hours + 24) * 3600))
+        })
         var r = IASiteGaugeResult(score: Int(health.rounded()), site: site, source: source, ageH: ageH, lifeH: nomH,
                                   needRise: effNow.map { 100 / $0 - 1 }, cvRecent: nil, cvDay1: nil, computedAt: now, lines: lines,
                                   phase: worn ? "Usé" : "En marche", startupH: st.hours, startupExcess: st.excess, wearSites: nil,
@@ -478,6 +504,12 @@ enum IASiteGauge {
         r.trendPerH = sl
         r.refSites = refSites
         r.series = effPts.map { [$0.t.timeIntervalSince1970, $0.e] }
+        r.healthSeries = hSeries
+        r.cvSeries = cvS
+        r.normalCV = normalCV
+        r.cvNow = cvS.last?[1]
+        r.ageHealthNow = ageH100
+        r.effHealthNow = effNow.map { effHealth($0) }
         r.past = past
         last = r
         return r
@@ -577,6 +609,28 @@ struct IASiteView: View {
     @State private var gauge = IASiteGauge.last
     @State private var refreshing = false
 
+    private func remainingText() -> String {
+        guard let g = gauge, let r0 = g.remainingH else { return "" }
+        let rem = max(0, r0 - Date().timeIntervalSince(g.computedAt) / 3600)
+        return rem <= 0 ? "à changer" : "reste ≈ " + IASiteGauge.fmt(rem)
+    }
+
+    /// Projection de la santé jusqu'à la fin estimée (descente linéaire vers 40 %)
+    private func projection() -> [[Double]]? {
+        guard let g = gauge, let r = g.remainingH, r > 0, let h = g.score else { return nil }
+        let now = Date().timeIntervalSince1970
+        return [[now, Double(h)], [now + r * 3600, 40]]
+    }
+
+    /// Courbe de santé selon l'âge, de la pose à 1,5 fois la durée prévue
+    private func ageCurve() -> [[Double]] {
+        guard let site = gauge?.site else { return [] }
+        let n = IASiteGauge.nominalH
+        return stride(from: 0.0, through: 1.5 * n, by: max(1, n / 48)).map {
+            [site.timeIntervalSince1970 + $0 * 3600, IASiteGauge.ageHealth($0)]
+        }
+    }
+
     var body: some View {
         Form {
             Section {
@@ -606,21 +660,56 @@ struct IASiteView: View {
                 Text("Santé = la plus basse entre l'efficacité réelle du site et son âge. Recalcul automatique 4 fois par jour, et dès qu'un amorçage de canule est fait depuis la pompe (même information que « Âge de la canule » dans les réglages de la pompe).")
             }
 
-            // Efficacité : curseur centré sur la normale
+            // Jauge globale puis détail par paramètre ; un appui ouvre le graphique dans le temps
             Section {
-                IASiteEffBar(gauge: gauge)
-                if let pts = gauge?.series, pts.count >= 2 {
-                    Chart {
-                        ForEach(Array(pts.enumerated()), id: \.offset) { _, p in
-                            LineMark(x: .value("Heure", Date(timeIntervalSince1970: p[0])), y: .value("Efficacité", p[1]))
-                                .foregroundStyle(.green)
-                        }
-                        RuleMark(y: .value("Normale", 100)).foregroundStyle(.secondary).lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                        RuleMark(y: .value("Usé", gauge?.wornEff ?? IASiteGauge.wornEff)).foregroundStyle(.red)
-                    }
-                    .chartYScale(domain: 50 ... 150)
-                    .frame(height: 140)
+                NavigationLink {
+                    IASiteParamDetail(title: "Santé globale", unit: "%", points: gauge?.healthSeries ?? [], domain: 0 ... 100,
+                                      lines: [("Usé", 40, .red)], projection: projection(),
+                                      text: "La plus basse entre l'efficacité et l'âge. En pointillé : projection jusqu'à la fin estimée.")
+                } label: {
+                    IASiteCursor(title: "Santé globale", value: gauge?.score.map { Double($0) }, domain: 0 ... 100,
+                                 zones: [(40, .red), (70, .orange), (100, .green)], center: nil,
+                                 valueText: gauge?.score.map { "\($0) %" } ?? "?",
+                                 detail: remainingText(), big: true)
                 }
+                NavigationLink {
+                    IASiteParamDetail(title: "Âge du site", unit: "%", points: ageCurve(), domain: 0 ... 100,
+                                      lines: [("Usé", 40, .red)], projection: nil,
+                                      text: String(format: "100 %% jusqu'aux 3/4 de la durée prévue (%@), 40 %% (usé) à la durée prévue, 0 %% à 1,5 fois. Courbe jusqu'à 1,5 fois la durée prévue.", IASiteGauge.fmt(IASiteGauge.nominalH)))
+                } label: {
+                    IASiteCursor(title: "Âge", value: gauge?.ageHealthNow, domain: 0 ... 100,
+                                 zones: [(40, .red), (70, .orange), (100, .green)], center: nil,
+                                 valueText: gauge?.ageHealthNow.map { String(format: "%.0f %%", $0) } ?? "?",
+                                 detail: gauge.map { String(format: "%@ sur %@ prévus", IASiteGauge.fmt($0.ageH), IASiteGauge.fmt(IASiteGauge.nominalH)) } ?? "")
+                }
+                NavigationLink {
+                    IASiteParamDetail(title: "Efficacité vs normale", unit: "%", points: gauge?.series ?? [], domain: 50 ... 150,
+                                      lines: [("Normale", 100, .secondary), ("Usé", gauge?.wornEff ?? IASiteGauge.wornEff, .red)], projection: nil,
+                                      text: "Besoin d'insuline normal ÷ besoin actuel, sur 12 h glissantes. 100 % = comme tes sites habituels en début de phase stable. Mesurée après le démarrage.")
+                } label: {
+                    let thr = gauge?.wornEff ?? IASiteGauge.wornEff
+                    IASiteCursor(title: "Efficacité (sensibilité réelle)", value: gauge?.efficiency, domain: (thr - 15) ... (215 - thr),
+                                 zones: [(thr, .red), (thr + (100 - thr) / 2, .orange), (215 - thr, .green)], center: 100,
+                                 valueText: gauge?.efficiency.map { String(format: "%.0f %%", $0) } ?? (gauge?.phase == "Démarrage" ? "démarrage" : "?"),
+                                 detail: gauge?.trendPerH.map { String(format: "tendance %@%.0f pts/jour", $0 >= 0 ? "+" : "", $0 * 24) } ?? "normale au centre")
+                }
+                NavigationLink {
+                    IASiteParamDetail(title: "Stabilité glycémique", unit: "%", points: gauge?.cvSeries ?? [], domain: 0 ... 60,
+                                      lines: gauge?.normalCV.map { n -> [(String, Double, Color)] in [("Normale", n, Color.secondary), ("Instable", n + 10, Color.orange)] } ?? [],
+                                      projection: nil,
+                                      text: "Variabilité de la glycémie (coefficient de variation) sur 12 h glissantes, comparée à tes sites habituels. Indicatif : non comptée dans la santé globale, car un repas ou une journée agitée la fait aussi varier.")
+                } label: {
+                    let n = gauge?.normalCV ?? 30
+                    IASiteCursor(title: "Stabilité glycémique (indicatif)", value: gauge?.cvNow.map { 2 * n - $0 }, domain: (n - 20) ... (n + 20),
+                                 zones: [(n - 10, .orange), (n + 20, .green)], center: n,
+                                 valueText: gauge?.cvNow.map { String(format: "CV %.0f %%", $0) } ?? "?",
+                                 detail: gauge?.normalCV.map { String(format: "normale %.0f %%", $0) } ?? "")
+                }
+            } header: { Text("Jauges") } footer: {
+                Text("Touche une jauge pour voir son évolution depuis la pose. Santé globale = la plus basse entre efficacité et âge.")
+            }
+
+            Section {
                 Stepper(String(format: "Usé sous %.0f %% d'efficacité", wornEff), value: $wornEff, in: 50 ... 95, step: 5)
                     .onChange(of: wornEff) { IASiteGauge.wornEff = wornEff }
                 Stepper(String(format: "Durée prévue du site : %@", IASiteGauge.fmt(nominalH)), value: $nominalH, in: 24 ... 240, step: 12)
@@ -632,8 +721,8 @@ struct IASiteView: View {
                         refreshing = false
                     }
                 }
-            } header: { Text("Efficacité par rapport à la normale") } footer: {
-                Text("Efficacité = besoin d'insuline normal ÷ besoin actuel, sur les 12 dernières heures. Le besoin compte toute l'insuline qui a agi (basal, temporaires, SMB, bolus), moins celle des repas (glucides ÷ ratio), plus celle qui aurait manqué pour ramener la glycémie à son niveau de départ (écart ÷ sensibilité). 100 % = le site marche comme tes sites habituels en début de phase stable. Le démarrage (premières heures, besoin plus élevé normal) n'est pas compté. Tout est recalculé rétroactivement sur 30 jours. Âge : 100 % jusqu'aux 3/4 de la durée prévue, 40 % (usé) à la durée prévue.")
+            } header: { Text("Réglages") } footer: {
+                Text("Efficacité : le besoin compte toute l'insuline qui a agi (basal, temporaires, SMB, bolus, moins la variation d'IOB), moins celle des repas (glucides ÷ ratio), plus celle qui aurait manqué pour revenir à la glycémie de départ (écart ÷ sensibilité), rapporté au basal programmé. La normale est apprise rétroactivement sur tes sites des 30 derniers jours.")
             }
 
             if let past = gauge?.past, !past.isEmpty {
@@ -827,5 +916,116 @@ struct IASiteEffBar: View {
                 Text("Efficacité pas encore mesurable (12 h après le démarrage).").font(.caption)
             }
         }
+    }
+}
+
+/// Curseur horizontal avec zones de couleur (centre marqué si fourni)
+struct IASiteCursor: View {
+    let title: String
+    let value: Double?
+    let domain: ClosedRange<Double>
+    let zones: [(Double, Color)] // limites hautes successives
+    let center: Double?
+    let valueText: String
+    let detail: String
+    var big = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title).font(big ? .headline : .subheadline)
+                Spacer()
+                Text(valueText).font(big ? .headline : .subheadline).bold()
+            }
+            GeometryReader { geo in
+                let w = geo.size.width
+                let span = domain.upperBound - domain.lowerBound
+                let x: (Double) -> CGFloat = { CGFloat((min(domain.upperBound, max(domain.lowerBound, $0)) - domain.lowerBound) / span) * w }
+                ZStack(alignment: .leading) {
+                    HStack(spacing: 0) {
+                        ForEach(Array(zones.enumerated()), id: \.offset) { i, z in
+                            let from = i == 0 ? domain.lowerBound : zones[i - 1].0
+                            Rectangle().fill(z.1.opacity(0.55)).frame(width: max(0, x(z.0) - x(from)))
+                        }
+                    }
+                    .clipShape(Capsule())
+                    if let c = center {
+                        Rectangle().fill(Color.primary).frame(width: 2, height: 14).offset(x: x(c) - 1)
+                    }
+                    if let v = value {
+                        Image(systemName: "arrowtriangle.down.fill").font(.caption)
+                            .offset(x: x(v) - 6, y: -13)
+                    }
+                }
+            }
+            .frame(height: big ? 14 : 10)
+            .padding(.top, 12)
+            if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(.secondary) }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// Détail d'un paramètre du site : point de départ, valeur actuelle et évolution dans le temps
+struct IASiteParamDetail: View {
+    let title: String
+    let unit: String
+    let points: [[Double]] // [date, valeur]
+    let domain: ClosedRange<Double>
+    let lines: [(String, Double, Color)]
+    let projection: [[Double]]?
+    let text: String
+
+    var body: some View {
+        List {
+            Section {
+                if let f = points.first {
+                    HStack { Text("Départ"); Spacer()
+                        Text(String(format: "%.0f %@ le %@", f[1], unit, IAFormat.dayTime.string(from: Date(timeIntervalSince1970: f[0]))))
+                            .foregroundStyle(.secondary) }
+                }
+                if let l = points.last {
+                    HStack { Text("Actuel"); Spacer()
+                        Text(String(format: "%.0f %@ le %@", l[1], unit, IAFormat.dayTime.string(from: Date(timeIntervalSince1970: l[0]))))
+                            .bold() }
+                }
+                if let f = points.first, let l = points.last, l[0] > f[0] {
+                    let perDay = (l[1] - f[1]) / ((l[0] - f[0]) / 86400)
+                    HStack { Text("Évolution"); Spacer()
+                        Text(String(format: "%@%.0f points par jour", perDay >= 0 ? "+" : "", perDay)).foregroundStyle(.secondary) }
+                }
+                if points.isEmpty {
+                    Text("Pas encore de données pour ce paramètre.").foregroundStyle(.secondary)
+                }
+            }
+            if points.count >= 2 {
+                Section {
+                    Chart {
+                        ForEach(Array(points.enumerated()), id: \.offset) { _, p in
+                            LineMark(x: .value("Heure", Date(timeIntervalSince1970: p[0])), y: .value(title, p[1]), series: .value("s", "mesure"))
+                                .foregroundStyle(.green)
+                            PointMark(x: .value("Heure", Date(timeIntervalSince1970: p[0])), y: .value(title, p[1]))
+                                .symbolSize(12).foregroundStyle(.green)
+                        }
+                        if let pr = projection {
+                            ForEach(Array(pr.enumerated()), id: \.offset) { _, p in
+                                LineMark(x: .value("Heure", Date(timeIntervalSince1970: p[0])), y: .value(title, p[1]), series: .value("s", "projection"))
+                                    .foregroundStyle(.orange)
+                                    .lineStyle(StrokeStyle(lineWidth: 2, dash: [5, 4]))
+                            }
+                        }
+                        ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
+                            RuleMark(y: .value(l.0, l.1)).foregroundStyle(l.2)
+                                .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                                .annotation(position: .top, alignment: .leading) { Text(l.0).font(.caption2).foregroundStyle(l.2) }
+                        }
+                    }
+                    .chartYScale(domain: domain)
+                    .frame(height: 240)
+                }
+            }
+            Section { Text(text).font(.caption) }
+        }
+        .navigationTitle(title)
     }
 }
