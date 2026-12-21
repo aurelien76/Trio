@@ -50,6 +50,7 @@ Dans les Réglages, entre Configuration de Trio et Assistance et communauté.
   - Rappels réglables, par défaut à partir de 3 jours, toutes les 2 h de 8 h à 21 h, et les jours suivants tant que la recharge n'est pas notée.
   - Durée moyenne des charges précédentes.
   - Alerte de baisse inhabituelle. Si le niveau passe sous le plateau habituel de la charge en cours (5 points par défaut), notification et pile en rouge.
+- Type « Rechargeable 1,5 V (Li-ion) » ajouté au choix Alcaline / Lithium des réglages Medtronic. Le choisir active le suivi en jours et l'alerte de baisse. Petit patch du module MinimedKit, dans `IAPlusPatches/`, appliqué par le lanceur de mise à jour.
 - Même suivi en jours possible pour l'OrangeLink, dont la recharge est détectée toute seule.
 
 ### Écran d'accueil

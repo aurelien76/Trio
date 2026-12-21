@@ -23,8 +23,29 @@ enum IABatteryTimer {
         settingsChanged(k)
     }
 
-    /// Suivi en jours actif (pile rechargeable régulée)
-    static func isOn(_ k: IABatteryKind) -> Bool { UserDefaults.standard.bool(forKey: key(k, "timer")) }
+    /// Suivi en jours actif (pile rechargeable régulée) : choisi dans la fiche de la pile,
+    /// ou type « Rechargeable 1,5 V » choisi dans les réglages de la pompe Medtronic
+    static func isOn(_ k: IABatteryKind) -> Bool {
+        UserDefaults.standard.bool(forKey: key(k, "timer")) || (k == .pump && pumpTypeIsRechargeable)
+    }
+
+    private static var chemCache: (at: Date, value: Bool)?
+    /// Lit le type de pile choisi dans les réglages Medtronic de Trio (2 = Rechargeable 1,5 V, ajouté par Trio IA+)
+    static var pumpTypeIsRechargeable: Bool {
+        if let c = chemCache, Date().timeIntervalSince(c.at) < 30 { return c.value }
+        var v = false
+        if let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("PumpManagerState.plist"),
+            let data = try? Data(contentsOf: url),
+            let pl = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any],
+            let st = pl["state"] as? [String: Any],
+            let chem = st["batteryChemistry"] as? Int
+        {
+            v = chem == 2
+        }
+        chemCache = (Date(), v)
+        return v
+    }
     static func setOn(_ k: IABatteryKind, _ v: Bool) { UserDefaults.standard.set(v, forKey: key(k, "timer")); settingsChanged(k) }
 
     /// Vert jusqu'à N jours, rouge à partir de M jours, orange entre les deux
@@ -279,7 +300,12 @@ struct IABatteryTimerSection: View {
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
+                .disabled(kind == .pump && IABatteryTimer.pumpTypeIsRechargeable)
                 .onChange(of: on) { if loaded { IABatteryTimer.setOn(kind, on); onChange() } }
+                if kind == .pump && IABatteryTimer.pumpTypeIsRechargeable {
+                    Text("Type « Rechargeable 1,5 V » choisi dans les réglages de la pompe : suivi en jours activé.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             } header: { Text("Type de pile") } footer: {
                 Text(kind == .pump
                     ? "Les piles Li-ion 1,5 V rechargeables gardent la même tension jusqu'au bout puis s'arrêtent net : le pourcentage reste bloqué vers 50 % et l'alerte de pile faible de la pompe n'arrive pas. En suivi en jours, Trio IA+ compte le temps depuis la recharge. Le type Alcaline / Lithium des réglages de la pompe reste celui de Trio."

@@ -1,0 +1,52 @@
+diff --git a/MinimedKit/Models/BatteryChemistryType.swift b/MinimedKit/Models/BatteryChemistryType.swift
+index 77754d2..4bd6a46 100644
+--- a/MinimedKit/Models/BatteryChemistryType.swift
++++ b/MinimedKit/Models/BatteryChemistryType.swift
+@@ -16,6 +16,7 @@ public enum BatteryChemistryType: Int, CustomStringConvertible, Identifiable, Ca
+     
+     case alkaline = 0
+     case lithium
++    case rechargeable // Trio IA+ : pile Li-ion rechargeable 1,5 V régulée
+ 
+     public var description: String {
+         switch self {
+@@ -23,6 +24,8 @@ public enum BatteryChemistryType: Int, CustomStringConvertible, Identifiable, Ca
+             return LocalizedString("Alkaline", comment: "Describing the battery chemistry as Alkaline")
+         case .lithium:
+             return LocalizedString("Lithium", comment: "Describing the battery chemistry as Lithium")
++        case .rechargeable:
++            return "Rechargeable 1,5 V (Li-ion)"
+         }
+     }
+ 
+@@ -32,6 +35,8 @@ public enum BatteryChemistryType: Int, CustomStringConvertible, Identifiable, Ca
+             return 1.47
+         case .lithium:
+             return 1.58
++        case .rechargeable:
++            return 1.45 // sortie régulée : plateau vers 1,45 V
+         }
+     }
+ 
+@@ -41,6 +46,8 @@ public enum BatteryChemistryType: Int, CustomStringConvertible, Identifiable, Ca
+             return 1.18
+         case .lithium:
+             return 1.32
++        case .rechargeable:
++            return 1.30 // une baisse sous le plateau signale la fin de charge
+         }
+     }
+ 
+diff --git a/MinimedKitUI/RadioSelectionTableViewController.swift b/MinimedKitUI/RadioSelectionTableViewController.swift
+index 28e0333..72dd444 100644
+--- a/MinimedKitUI/RadioSelectionTableViewController.swift
++++ b/MinimedKitUI/RadioSelectionTableViewController.swift
+@@ -28,7 +28,7 @@ extension RadioSelectionTableViewController: IdentifiableClass {
+         let vc = T()
+ 
+         vc.selectedIndex = value.rawValue
+-        vc.options = (0..<2).compactMap({ BatteryChemistryType(rawValue: $0) }).map { String(describing: $0) }
++        vc.options = BatteryChemistryType.allCases.map { String(describing: $0) }
+         vc.contextHelp = LocalizedString("Alkaline and Lithium batteries decay at differing rates. Alkaline tend to have a linear voltage drop over time whereas lithium cell batteries tend to maintain voltage until halfway through their lifespan. Under normal usage in a Non-MySentry compatible Minimed (x22/x15) insulin pump running Loop, Alkaline batteries last approximately 4 to 5 days. Lithium batteries last between 1-2 weeks. This selection will use different battery voltage decay rates for each of the battery chemistry types and alert the user when a battery is approximately 8 to 10 hours from failure.", comment: "Instructions on selecting battery chemistry type")
+ 
+         return vc
