@@ -192,7 +192,7 @@ enum IASiteGauge {
     static func refreshIfStale() {
         guard !running else { return }
         Task.detached(priority: .background) {
-            let pump = await latestPumpSite()
+            let pump = [await latestPumpSite(), IASiteMarkers.pumpStateSetChange()].compactMap { $0 }.max()
             let manual = IASiteMarkers.dates.last
             let newest = [pump, manual].compactMap { $0 }.max()
             if let l = last, (l.phase != nil && l.wornEff != nil) || l.site == nil { // calcul d'une ancienne version : on refait tout de suite

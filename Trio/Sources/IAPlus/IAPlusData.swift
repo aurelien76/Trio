@@ -133,6 +133,18 @@ struct IADataset {
 
 /// Changements de site notés à la main (bouton dans Trio IA+)
 enum IASiteMarkers {
+    /// Dernier changement de cathéter (amorçage de canule) mémorisé par la pompe Medtronic dans Trio :
+    /// c'est la date affichée en « Âge de la canule ». Lu dans l'état sauvegardé de la pompe.
+    static func pumpStateSetChange() -> Date? {
+        guard let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("PumpManagerState.plist"),
+            let data = try? Data(contentsOf: url),
+            let pl = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any],
+            let st = pl["state"] as? [String: Any]
+        else { return nil }
+        return st["lastSetChangeDate"] as? Date
+    }
+
     /// Événements pompe qui signalent un changement de site (amorçage de canule, rembobinage, changement de site)
     static let pumpTypes: Set<String> = ["Prime", "Rewind", "SiteChange", "Site Change"]
     private static let key = "iaplus.siteChanges"
@@ -238,6 +250,12 @@ enum IAData {
             ds.profile.peak = NSDecimalNumber(decimal: pr.insulinPeakTime).doubleValue
         }
 
+        // Même date que « Âge de la canule » dans les réglages de la pompe (amorçage de canule mémorisé par MinimedKit)
+        if let sc = IASiteMarkers.pumpStateSetChange(), sc > from,
+           !ds.siteChanges.contains(where: { abs($0.timeIntervalSince(sc)) < 3600 })
+        {
+            ds.siteChanges = (ds.siteChanges + [sc]).sorted()
+        }
         ds.pumpSiteChanges = ds.siteChanges
         var merged: [Date] = []
         for d in (ds.siteChanges + IASiteMarkers.dates.filter { $0 > from }).sorted() {
