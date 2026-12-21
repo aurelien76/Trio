@@ -167,7 +167,7 @@ enum IASiteGauge {
             let pump = await latestPumpSite()
             let manual = IASiteMarkers.dates.last
             let newest = [pump, manual].compactMap { $0 }.max()
-            if let l = last, l.phase != nil || l.site == nil { // ancien calcul sans phase : on refait tout de suite
+            if let l = last, (l.phase != nil && l.remainingH != nil) || l.site == nil { // calcul d'une ancienne version : on refait tout de suite
                 let period: Double = l.phase == "Démarrage" ? 2 * 3600 : 6 * 3600
                 if Date().timeIntervalSince(l.computedAt) < period {
                     var sameSite = true

@@ -318,7 +318,11 @@ struct IAPumpBatteryDaysTag: View {
 
     var body: some View {
         Group {
-            if IABatteryTimer.isOn(.pump), let age {
+            if IABatteryTimer.isOn(.pump), age == nil {
+                Text("? j")
+                    .font(.callout).fontWeight(.bold).fontDesign(.rounded)
+                    .foregroundStyle(.secondary)
+            } else if IABatteryTimer.isOn(.pump), let age {
                 let lvl = drop ? 2 : IABatteryTimer.level(.pump, ageDays: age)
                 HStack(spacing: 2) {
                     Text(age < 1 ? String(format: "%.0f h", age * 24) : String(format: "%.1f j", age))
