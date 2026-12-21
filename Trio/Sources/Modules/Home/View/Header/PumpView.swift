@@ -91,19 +91,18 @@ struct PumpView: View {
 
                 // Trio IA+ : piles et site regroupés, plus serrés en hauteur
                 VStack(alignment: .leading, spacing: 6) {
-                    IAPumpBatteryTimerBadge() // Trio IA+ : pile rechargeable suivie en jours
-                    if !IABatteryTimer.isOn(.pump), (battery.first?.display) != nil, let shouldBatteryDisplay = battery.first?.display,
-                       shouldBatteryDisplay
-                    {
+                    if (battery.first?.display) != nil, let shouldBatteryDisplay = battery.first?.display, shouldBatteryDisplay {
                         HStack {
                             Image(systemName: "candybarphone") // Trio IA+ : symbole pompe
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Image(systemName: "battery.100")
                                 .font(.callout)
-                                .foregroundStyle(batteryColor)
+                                .foregroundStyle(IABatteryTimer.homeColor ?? batteryColor) // Trio IA+ : couleur selon les jours si rechargeable
                             Text(((battery.first?.percent ?? 100) / 100).formatted(.wholePercent))
                                 .font(.callout).fontWeight(.bold).fontDesign(.rounded)
+                                .foregroundStyle(IABatteryTimer.homeColor ?? Color.primary)
+                            IAPumpBatteryDaysTag() // Trio IA+ : jours depuis la recharge
                         }
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(Text("Pump battery"))

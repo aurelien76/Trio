@@ -132,7 +132,7 @@ enum IABattery {
         return analyse(all, kind)
     }
 
-    private static func pumpPoints() async -> [IABatteryPoint] {
+    static func pumpPoints() async -> [IABatteryPoint] {
         let ctx = CoreDataStack.shared.newTaskContext()
         return await ctx.perform {
             let r = NSFetchRequest<OpenAPS_Battery>(entityName: "OpenAPS_Battery")

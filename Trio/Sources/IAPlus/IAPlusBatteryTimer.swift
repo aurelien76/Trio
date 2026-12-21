@@ -10,6 +10,13 @@ import UserNotifications
 enum IABatteryTimer {
     static let changed = Notification.Name("iaplus.batteryTimerChanged")
 
+    /// Niveau de couleur actuel de la pile de la pompe (0 vert, 1 orange, 2 rouge), nil hors suivi en jours
+    static var homeLevel: Int?
+    static var homeColor: Color? {
+        guard isOn(.pump), let l = homeLevel else { return nil }
+        return color(.pump, l)
+    }
+
     private static func key(_ k: IABatteryKind, _ n: String) -> String {
         "iaplus.batt.\(k == .pump ? "pump" : "riley").\(n)"
     }
@@ -80,31 +87,109 @@ enum IABatteryTimer {
 
     /// 0 vert, 1 orange, 2 rouge
     static func level(_ k: IABatteryKind, ageDays: Double) -> Int {
-        if ageDays >= Double(redDays(k)) { return 2 }
-        if ageDays > Double(greenDays(k)) { return 1 }
+        if ageDays >= effRed(k) { return 2 }
+        if ageDays > effGreen(k) { return 1 }
         return 0
     }
 
-    /// Date de la dernière recharge : notée à la main, ou remontée de niveau détectée (OrangeLink)
-    static func chargeDate(_ k: IABatteryKind) async -> Date? {
-        let manual = IABatteryMarkers.dates(k).last
-        guard k == .riley else { return manual }
-        let r = await IABattery.load(.riley)
-        return [manual, r.start?.date].compactMap { $0 }.max()
+    // MARK: Recharges passées détectées dans l'historique (rétroactif)
+
+    static func detectOn(_ k: IABatteryKind) -> Bool { UserDefaults.standard.object(forKey: key(k, "detect")) as? Bool ?? true }
+    static func setDetectOn(_ k: IABatteryKind, _ v: Bool) { UserDefaults.standard.set(v, forKey: key(k, "detect")); settingsChanged(k) }
+    static func detectPts(_ k: IABatteryKind) -> Int { int(k, "detectPts", 6) }
+    private static func jump0(_ k: IABatteryKind) -> Int { detectPts(k) }
+    private static var detectCache: [String: [Date]] = [:]
+    static func setDetectPts(_ k: IABatteryKind, _ v: Int) { setInt(k, "detectPts", v) }
+
+    private static func median(_ v: [Double]) -> Double? {
+        guard !v.isEmpty else { return nil }
+        let s = v.sorted()
+        return s.count % 2 == 1 ? s[s.count / 2] : (s[s.count / 2 - 1] + s[s.count / 2]) / 2
     }
 
-    /// Durées des charges précédentes (entre deux recharges notées ou détectées)
-    static func previousDurations(_ k: IABatteryKind) async -> [(from: Date, to: Date)] {
-        var starts = IABatteryMarkers.dates(k)
+    /// Une pile régulée remise en charge remonte un peu : le niveau des 2 h qui suivent dépasse
+    /// d'au moins N points le plus bas des 6 h d'avant. Au moins 12 h entre deux recharges détectées.
+    static func detectedRecharges(_ k: IABatteryKind) async -> [Date] {
+        guard detectOn(k) else { return [] }
+        let pts = k == .pump ? await IABattery.pumpPoints() : IARileyBattery.points
+        guard pts.count >= 8 else { return [] }
+        let cacheKey = "\(k == .pump ? "p" : "r")\(jump0(k))\(pts.count)\(pts.last!.date.timeIntervalSince1970)"
+        if let c = detectCache[cacheKey] { return c }
+        let jump = Double(detectPts(k))
+        var out: [Date] = []
+        var j = 0, e = 0 // fenêtres glissantes : 6 h avant, 2 h après
+        for i in 1 ..< pts.count {
+            let t = pts[i].date
+            while j < i, pts[j].date < t.addingTimeInterval(-6 * 3600) { j += 1 }
+            if e < i { e = i }
+            while e + 1 < pts.count, pts[e + 1].date <= t.addingTimeInterval(2 * 3600) { e += 1 }
+            if let l = out.last, t.timeIntervalSince(l) < 12 * 3600 { continue }
+            let before = pts[j ..< i].map(\.percent)
+            let after = pts[i ... e].map(\.percent)
+            guard before.count >= 3, after.count >= 3, let lo = before.min(), let med = median(after),
+                  let prevMed = median(Array(before.suffix(3))) else { continue }
+            if med >= lo + jump, pts[i].percent >= prevMed + jump * 0.6 { out.append(t) }
+        }
+        detectCache = [cacheKey: out]
+        return out
+    }
+
+    /// Date de la dernière recharge : notée à la main, détectée dans l'historique, ou remontée de l'OrangeLink
+    static func chargeDate(_ k: IABatteryKind) async -> Date? {
+        let manual = IABatteryMarkers.dates(k).last
+        let detected = await detectedRecharges(k).last
+        var all = [manual, detected]
+        if k == .riley { all.append(await IABattery.load(.riley).start?.date) }
+        return all.compactMap { $0 }.max()
+    }
+
+    struct Span { let from: Date; let to: Date; let auto: Bool
+        var days: Double { to.timeIntervalSince(from) / 86400 }
+    }
+
+    /// Durées des charges précédentes : recharges notées et détectées, y compris dans le passé
+    static func previousDurations(_ k: IABatteryKind) async -> [Span] {
+        var starts: [(Date, Bool)] = IABatteryMarkers.dates(k).map { ($0, false) }
+        starts += await detectedRecharges(k).map { ($0, true) }
         if k == .riley {
             let r = await IABattery.load(.riley)
-            starts += r.previous.map(\.start)
-            if let s = r.start?.date { starts.append(s) }
+            starts += r.previous.map { ($0.start, true) }
+            if let s = r.start?.date { starts.append((s, true)) }
         }
-        let s = Array(Set(starts.map { Int($0.timeIntervalSince1970 / 600) })).sorted().map { Date(timeIntervalSince1970: Double($0) * 600) }
-        guard s.count >= 2 else { return [] }
-        return (1 ..< s.count).map { (s[$0 - 1], s[$0]) }
+        starts.sort { $0.0 < $1.0 }
+        var dedup: [(Date, Bool)] = []
+        for x in starts {
+            if let l = dedup.last, x.0.timeIntervalSince(l.0) < 6 * 3600 {
+                if !x.1 { dedup[dedup.count - 1] = x } // une date notée à la main l'emporte
+                continue
+            }
+            dedup.append(x)
+        }
+        guard dedup.count >= 2 else { return [] }
+        let spans = (1 ..< dedup.count).map { Span(from: dedup[$0 - 1].0, to: dedup[$0].0, auto: dedup[$0 - 1].1) }
+            .filter { $0.days >= 0.5 }
+        if let m = median(spans.map(\.days)), spans.count >= 2 {
+            UserDefaults.standard.set(m, forKey: key(k, "learnedMed"))
+            UserDefaults.standard.set(spans.count, forKey: key(k, "learnedN"))
+        }
+        return spans
     }
+
+    // MARK: Seuils appris (rétroactifs) ou réglés à la main
+
+    static func autoOn(_ k: IABatteryKind) -> Bool { UserDefaults.standard.object(forKey: key(k, "auto")) as? Bool ?? true }
+    static func setAutoOn(_ k: IABatteryKind, _ v: Bool) { UserDefaults.standard.set(v, forKey: key(k, "auto")); settingsChanged(k) }
+    /// Durée médiane apprise des charges (au moins 2 charges complètes)
+    static func learnedMedian(_ k: IABatteryKind) -> Double? {
+        let m = UserDefaults.standard.double(forKey: key(k, "learnedMed"))
+        return m > 0 ? m : nil
+    }
+
+    static func learnedCount(_ k: IABatteryKind) -> Int { UserDefaults.standard.integer(forKey: key(k, "learnedN")) }
+    /// Vert jusqu'à 70 % de la durée habituelle, rouge dès 90 %, rappel dès 80 %
+    static func effGreen(_ k: IABatteryKind) -> Double { autoOn(k) ? learnedMedian(k).map { $0 * 0.7 } ?? Double(greenDays(k)) : Double(greenDays(k)) }
+    static func effRed(_ k: IABatteryKind) -> Double { autoOn(k) ? learnedMedian(k).map { $0 * 0.9 } ?? Double(redDays(k)) : Double(redDays(k)) }
+    static func effRemind(_ k: IABatteryKind) -> Double { autoOn(k) ? learnedMedian(k).map { $0 * 0.8 } ?? Double(remindDays(k)) : Double(remindDays(k)) }
 
     private static func settingsChanged(_ k: IABatteryKind) {
         Foundation.NotificationCenter.default.post(name: changed, object: nil)
@@ -178,7 +263,8 @@ enum IABatteryTimer {
         }
         let cal = Calendar.current
         let now = Date()
-        let first = charge.addingTimeInterval(Double(remindDays(k)) * 86400)
+        _ = await previousDurations(k) // met à jour la durée apprise
+        let first = charge.addingTimeInterval(effRemind(k) * 86400)
         let every = max(1, remindEveryH(k))
         let morning = min(23, max(0, morningH(k))), evening = min(23, max(morning, eveningH(k)))
         var times: [Date] = []
@@ -224,31 +310,24 @@ extension Color {
     }
 }
 
-/// Pile de la pompe en suivi en jours, sur l'accueil (remplace le pourcentage)
-struct IAPumpBatteryTimerBadge: View {
-    @State private var on = IABatteryTimer.isOn(.pump)
+/// Jours depuis la recharge, à côté du pourcentage de la pompe sur l'accueil (pile rechargeable)
+struct IAPumpBatteryDaysTag: View {
     @State private var age: Double?
     @State private var drop = false
     @State private var tick = 0
 
     var body: some View {
         Group {
-            if on {
-                let lvl = drop ? 2 : (age.map { IABatteryTimer.level(.pump, ageDays: $0) } ?? 0)
-                HStack {
-                    Image(systemName: "candybarphone").font(.caption).foregroundStyle(.secondary)
-                    Image(systemName: ["battery.100", "battery.50", "battery.25"][lvl])
-                        .font(.callout)
-                        .foregroundStyle(age == nil ? Color.secondary : IABatteryTimer.color(.pump, lvl))
-                    Text(age.map { String(format: "%.1f j", $0) } ?? "? j")
-                        .font(.callout).fontWeight(.bold).fontDesign(.rounded)
+            if IABatteryTimer.isOn(.pump), let age {
+                let lvl = drop ? 2 : IABatteryTimer.level(.pump, ageDays: age)
+                HStack(spacing: 2) {
+                    Text(String(format: "%.1f j", age))
+                        .font(.caption).bold()
+                        .foregroundStyle(IABatteryTimer.color(.pump, lvl))
                     if drop {
-                        Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(IABatteryTimer.color(.pump, 2))
+                        Image(systemName: "exclamationmark.triangle.fill").font(.caption2).foregroundStyle(IABatteryTimer.color(.pump, 2))
                     }
                 }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text("Pile de la pompe, jours depuis la recharge"))
-                .modifier(IABatteryTap(kind: .pump))
             }
         }
         .task(id: tick) { await refresh() }
@@ -257,14 +336,19 @@ struct IAPumpBatteryTimerBadge: View {
     }
 
     private func refresh() async {
-        on = IABatteryTimer.isOn(.pump)
+        guard IABatteryTimer.isOn(.pump) else {
+            age = nil
+            IABatteryTimer.homeLevel = nil
+            return
+        }
         age = await IABatteryTimer.chargeDate(.pump).map { Date().timeIntervalSince($0) / 86400 }
-        if on, IABatteryTimer.dropOn() {
+        if IABatteryTimer.dropOn() {
             let st = await IABatteryTimer.dropState()
             drop = st.detectedAt != nil
         } else {
             drop = false
         }
+        IABatteryTimer.homeLevel = age.map { drop ? 2 : IABatteryTimer.level(.pump, ageDays: $0) }
     }
 }
 
@@ -285,7 +369,10 @@ struct IABatteryTimerSection: View {
     @State private var cO = Color.orange
     @State private var cR = Color.red
     @State private var pickDate = Date()
-    @State private var durations: [(from: Date, to: Date)] = []
+    @State private var durations: [IABatteryTimer.Span] = []
+    @State private var auto = true
+    @State private var detect = true
+    @State private var detectPts = 6
     @State private var dropOn = true
     @State private var dropPts = 5
     @State private var drop: IABatteryTimer.DropState?
@@ -327,6 +414,23 @@ struct IABatteryTimerSection: View {
                             Spacer()
                             Text(String(format: "%.1f jours", age)).bold().foregroundStyle(IABatteryTimer.color(kind, lvl))
                         }
+                        if let m = IABatteryTimer.learnedMedian(kind) {
+                            let end = charge.addingTimeInterval(m * 86400)
+                            HStack {
+                                Text("Fin de charge estimée")
+                                Spacer()
+                                Text(IAFormat.dayTime.string(from: end)).foregroundStyle(.secondary)
+                            }
+                            HStack {
+                                Text("Reste environ")
+                                Spacer()
+                                Text(String(format: "%.1f jours", max(0, end.timeIntervalSinceNow / 86400))).foregroundStyle(.secondary)
+                            }
+                            Text(String(format: "Selon ta durée habituelle de %.1f jours (%d charges).", m, IABatteryTimer.learnedCount(kind)))
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text("La fin de charge sera estimée dès 2 charges complètes connues.").font(.caption).foregroundStyle(.secondary)
+                        }
                     } else {
                         Text("Pas encore de recharge notée. Appuie sur le bouton ci-dessous après la prochaine recharge.")
                             .font(.caption).foregroundStyle(.secondary)
@@ -342,23 +446,52 @@ struct IABatteryTimerSection: View {
                     }
                 }
 
-                if !durations.isEmpty {
-                    Section("Charges précédentes") {
-                        let days = durations.map { $0.to.timeIntervalSince($0.from) / 86400 }
-                        Text(String(format: "Durée moyenne : %.1f jours sur %d charges", days.reduce(0, +) / Double(days.count), days.count))
+                Section {
+                    Toggle("Retrouver les recharges dans l'historique", isOn: $detect)
+                        .onChange(of: detect) { if loaded { IABatteryTimer.setDetectOn(kind, detect); Task { await load() } } }
+                    if detect {
+                        Stepper("Remontée d'au moins \(detectPts) points", value: $detectPts, in: 3 ... 30)
+                            .onChange(of: detectPts) { if loaded { IABatteryTimer.setDetectPts(kind, detectPts); Task { await load() } } }
+                    }
+                    if durations.isEmpty {
+                        Text("Pas encore de charge complète trouvée.").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        let days = durations.map(\.days)
+                        Text(String(format: "Durée médiane : %.1f jours sur %d charges (de %.1f à %.1f j)",
+                                    days.sorted()[days.count / 2], days.count, days.min() ?? 0, days.max() ?? 0))
                             .font(.caption).bold()
-                        ForEach(Array(durations.suffix(8).reversed().enumerated()), id: \.offset) { _, d in
-                            Text(String(format: "Du %@ au %@ : %.1f jours", IAFormat.dayTime.string(from: d.from),
-                                        IAFormat.dayTime.string(from: d.to), d.to.timeIntervalSince(d.from) / 86400))
+                        ForEach(Array(durations.suffix(12).reversed().enumerated()), id: \.offset) { _, d in
+                            Text(String(format: "Du %@ au %@ : %.1f jours%@", IAFormat.dayTime.string(from: d.from),
+                                        IAFormat.dayTime.string(from: d.to), d.days, d.auto ? " (détectée)" : ""))
                                 .font(.caption)
                         }
                     }
+                } header: { Text("Charges précédentes") } footer: {
+                    Text("Les recharges passées sont retrouvées dans l'historique de la pile (90 jours) : une pile régulée remise en charge remonte de quelques points. « Détectée » = trouvée automatiquement, à vérifier. Une date notée à la main l'emporte toujours.")
+                }
+
+                Section {
+                    Toggle("Seuils appris sur mes charges", isOn: $auto)
+                        .onChange(of: auto) { if loaded { IABatteryTimer.setAutoOn(kind, auto) } }
+                    if auto {
+                        if let m = IABatteryTimer.learnedMedian(kind) {
+                            Text(String(format: "Durée habituelle %.1f j (%d charges) : vert jusqu'à %.1f j, rouge dès %.1f j, rappel dès %.1f j.",
+                                        m, IABatteryTimer.learnedCount(kind), IABatteryTimer.effGreen(kind), IABatteryTimer.effRed(kind),
+                                        IABatteryTimer.effRemind(kind)))
+                                .font(.caption)
+                        } else {
+                            Text("Pas encore assez de charges (2 minimum) : les valeurs de départ ci-dessous servent en attendant.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                } header: { Text("Seuils") } footer: {
+                    Text("Appris : vert jusqu'à 70 % de ta durée habituelle, rappel dès 80 %, rouge dès 90 %. Recalculé à chaque recharge. Sinon, les valeurs fixes ci-dessous.")
                 }
 
                 Section("Couleurs") {
-                    Stepper("Vert jusqu'à \(green) j", value: $green, in: 1 ... 60)
+                    Stepper(auto ? "Départ : vert jusqu'à \(green) j" : "Vert jusqu'à \(green) j", value: $green, in: 1 ... 60)
                         .onChange(of: green) { if loaded { if red <= green { red = green + 1 }; IABatteryTimer.setGreenDays(kind, green) } }
-                    Stepper("Rouge à partir de \(red) j", value: $red, in: 2 ... 90)
+                    Stepper(auto ? "Départ : rouge à partir de \(red) j" : "Rouge à partir de \(red) j", value: $red, in: 2 ... 90)
                         .onChange(of: red) { if loaded { if green >= red { green = red - 1 }; IABatteryTimer.setRedDays(kind, red) } }
                     Text("Orange entre les deux.").font(.caption).foregroundStyle(.secondary)
                     ColorPicker("Couleur vert", selection: $cG, supportsOpacity: false)
@@ -428,6 +561,9 @@ struct IABatteryTimerSection: View {
         cO = IABatteryTimer.color(kind, 1)
         cR = IABatteryTimer.color(kind, 2)
         durations = await IABatteryTimer.previousDurations(kind)
+        auto = IABatteryTimer.autoOn(kind)
+        detect = IABatteryTimer.detectOn(kind)
+        detectPts = IABatteryTimer.detectPts(kind)
         dropOn = IABatteryTimer.dropOn()
         dropPts = IABatteryTimer.dropPts()
         if kind == .pump { drop = await IABatteryTimer.dropState() }
