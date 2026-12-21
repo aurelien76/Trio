@@ -36,21 +36,27 @@ Dans les Réglages, entre Configuration de Trio et Assistance et communauté.
 - Réglages IA (Claude, OpenAI, Gemini, Ollama local, toute API compatible OpenAI), modèle de secours, bouton de test.
 
 ### Site de perfusion
-- Jauge sous les piles sur l'accueil, 100 % neuf à 0 % usé, recalculée 4 fois par jour.
+- Jauge sous les piles sur l'accueil, 100 % neuf à 0 % usé, avec la durée de vie restante estimée à côté (ou « à changer »).
 - Lien automatique avec l'amorce de canule de la pompe (Medtronic), réinitialisation manuelle possible.
-- 3 phases. Démarrage (durée et surplus d'insuline appris sur les sites précédents, pas compté comme de l'usure), stable, puis usure (dérive du besoin par rapport à la phase stable).
+- 3 phases, apprises rétroactivement sur les sites des 30 derniers jours.
+  - Démarrage. Durée et surplus d'insuline appris, pas compté comme de l'usure.
+  - Stable. La jauge baisse déjà avec l'âge, et l'absorption est comparée à la phase stable des sites précédents puis à celle du site en cours.
+  - Usure. Début d'usure appris (première période de 12 h où le besoin dépasse de 15 % la phase stable du même site).
+- Durée de vie restante. Temps jusqu'au début d'usure habituel, raccourci si le besoin dérive plus vite que d'habitude.
+- Score 40 % âge, 40 % absorption, 20 % stabilité, détaillé dans la fiche. Recalcul toutes les 6 h (2 h pendant le démarrage).
 - Barre en 3 couleurs avec « tu es ici », alerte facultative une seule fois par site.
 
 ### Piles
 - Pile de la pompe avec symbole pompe, pile du RileyLink / OrangeLink avec symbole antenne, sur l'accueil.
 - Au toucher, courbe, consommation moyenne par jour, date et heure estimées à 10 %, piles précédentes, bouton « pile changée ».
-- **Piles rechargeables 1,5 V régulées (Li-ion).** Leur tension reste fixe jusqu'au bout, donc le pourcentage de la pompe est faux (bloqué vers 50 %) et l'alerte de pile faible n'arrive pas. Mode « suivi en jours » à choisir dans la fiche de la pile.
-  - Jours depuis la recharge affichés sur l'accueil à la place du pourcentage.
-  - Couleurs réglables, par défaut vert jusqu'à 3 jours, orange, rouge à partir de 5 jours.
-  - Rappels réglables, par défaut à partir de 3 jours, toutes les 2 h de 8 h à 21 h, et les jours suivants tant que la recharge n'est pas notée.
-  - Durée moyenne des charges précédentes.
-  - Alerte de baisse inhabituelle. Si le niveau passe sous le plateau habituel de la charge en cours (5 points par défaut), notification et pile en rouge.
-- Type « Rechargeable 1,5 V (Li-ion) » ajouté au choix Alcaline / Lithium des réglages Medtronic. Le choisir active le suivi en jours et l'alerte de baisse. Petit patch du module MinimedKit, dans `IAPlusPatches/`, appliqué par le lanceur de mise à jour.
+- **Piles rechargeables 1,5 V régulées (Li-ion).** Leur tension reste fixe jusqu'au bout, donc le pourcentage de la pompe est faux (bloqué vers 50 %) et l'alerte de pile faible n'arrive pas.
+  - Nouveau type « Rechargeable 1,5 V (Li-ion) » dans le choix Alcaline / Lithium des réglages Medtronic (petit patch du module MinimedKit, dans `IAPlusPatches/`, appliqué par le lanceur). Aussi activable depuis la fiche de la pile.
+  - Sur l'accueil, durée d'utilisation depuis la recharge à la place du pourcentage, pile et durée colorées vert, orange ou rouge.
+  - Recharges passées retrouvées dans l'historique (90 jours) grâce aux petites remontées de niveau, marquées « détectée », sensibilité réglable. Une date notée à la main l'emporte.
+  - Seuils appris sur les charges (vert jusqu'à 70 % de la durée habituelle, rappel dès 80 %, rouge dès 90 %), ou fixes au choix. Couleurs réglables.
+  - Fin de charge estimée (date, heure, jours restants) selon la durée habituelle.
+  - Rappels toutes les X heures jusqu'au soir, et les jours suivants tant que la recharge n'est pas notée.
+  - Alerte de baisse inhabituelle si le niveau passe sous le plateau de la charge en cours.
 - Même suivi en jours possible pour l'OrangeLink, dont la recharge est détectée toute seule.
 
 ### Écran d'accueil
@@ -69,4 +75,4 @@ Code dans `Trio/Sources/IAPlus/`. Quelques lignes d'accroche dans les écrans ex
 
 ---
 
-**EN.** Trio IA+ is a personal add-on to Trio 1.1.0. AI meal photos, advisory AI dose suggestion clamped around Trio's own recommendation, settings analysis (suggestions only), infusion site wear in 3 phases, pump and OrangeLink battery tracking including a days-since-charge mode for regulated 1.5 V Li-ion rechargeable cells, PDF report and chart chat. It does not change Trio's algorithm, never controls the pump and never changes settings. Everything the AI gives is a suggestion to help the user choose; the user always decides and doses. Use at your own risk.
+**EN.** Trio IA+ is a personal add-on to Trio 1.1.0. AI meal photos, advisory AI dose suggestion clamped around Trio's own recommendation, settings analysis (suggestions only), infusion site wear in 3 phases learned from past sites with estimated remaining site life, pump and OrangeLink battery tracking including a « Rechargeable 1.5 V » battery type with days-since-charge display, learned thresholds and end-of-charge forecast, PDF report and chart chat. It does not change Trio's algorithm, never controls the pump and never changes settings. Everything the AI gives is a suggestion to help the user choose; the user always decides and doses. Use at your own risk.
