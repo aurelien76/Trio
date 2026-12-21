@@ -122,6 +122,10 @@ struct IASiteGaugeResult: Codable {
     var cvNow: Double? = nil
     var ageHealthNow: Double? = nil
     var effHealthNow: Double? = nil
+    var yoyoSeries: [[Double]]? = nil // [heure du repas, rebonds en mg/dL]
+    var yoyoNow: Double? = nil
+    var yoyoNormal: Double? = nil
+    var yoyoHealthNow: Double? = nil
     var past: [IASitePast]? = nil
 }
 
@@ -336,6 +340,46 @@ enum IASiteGauge {
         return out
     }
 
+    /// Yoyo après un repas : dans les 5 h, somme des rebonds (montées et descentes de 25 mg/dL ou plus)
+    /// au-delà de la montée puis de la descente normales du repas. 0 = repas propre.
+    static func mealYoyo(_ ds: IADataset, _ t: Date) -> Double? {
+        let v = ds.glucose(from: t, to: t.addingTimeInterval(5 * 3600)).map(\.value)
+        guard v.count >= 40 else { return nil }
+        let th = 25.0
+        var moves: [Double] = []
+        var lastExt = v[0], cand = v[0], dir = 0
+        for x in v.dropFirst() {
+            switch dir {
+            case 0:
+                if x - lastExt >= th { dir = 1; cand = x } else if lastExt - x >= th { dir = -1; cand = x }
+            case 1:
+                if x > cand { cand = x } else if cand - x >= th { moves.append(cand - lastExt); lastExt = cand; cand = x; dir = -1 }
+            default:
+                if x < cand { cand = x } else if x - cand >= th { moves.append(lastExt - cand); lastExt = cand; cand = x; dir = 1 }
+            }
+        }
+        if abs(cand - lastExt) >= th { moves.append(abs(cand - lastExt)) }
+        return moves.dropFirst(2).reduce(0, +)
+    }
+
+    /// Repas exploitables : au moins 10 g de glucides avec un bolus dans la demi-heure, sans autre repas dans les 4 h
+    static func cleanMeals(_ ds: IADataset, from a: Date, to b: Date) -> [Date] {
+        let meals = ds.carbs(from: a.addingTimeInterval(-4 * 3600), to: b.addingTimeInterval(4 * 3600)).filter { $0.carbs >= 10 }
+        return meals.filter { m in
+            m.date >= a && m.date <= b
+                && !ds.boluses(from: m.date.addingTimeInterval(-1800), to: m.date.addingTimeInterval(1800)).filter { !$0.smb }.isEmpty
+                && !meals.contains { $0.date > m.date && $0.date <= m.date.addingTimeInterval(4 * 3600) }
+        }.map(\.date)
+    }
+
+    /// Santé liée aux yoyos : 100 % jusqu'à la normale + 20 mg/dL de rebonds, 40 % (usé) à + 80, 0 % à + 140
+    static func yoyoHealth(_ y: Double, normal: Double) -> Double {
+        let d = y - normal
+        if d <= 20 { return 100 }
+        if d <= 80 { return 100 - 60 * (d - 20) / 60 }
+        return max(0, 40 - 40 * (d - 80) / 60)
+    }
+
     /// Variabilité glycémique (coefficient de variation, %) sur [a, b]
     static func cv(_ ds: IADataset, _ a: Date, _ b: Date) -> Double? {
         let v = ds.glucose(from: a, to: b).map(\.value)
@@ -498,21 +542,44 @@ enum IASiteGauge {
             if let sl {
                 lines.append(String(format: "Tendance sur 24 h : %@%.1f point par heure (%@%.0f par jour).", sl >= 0 ? "+" : "", sl, sl >= 0 ? "+" : "", sl * 24))
             }
-            lines.append(String(format: "Santé : efficacité %.0f %%, âge %.0f %% (durée prévue %@). On retient la plus basse : %.0f %%.",
-                                eh, ageH100, fmt(nomH), health))
+            lines.append(String(format: "Santé efficacité %.0f %%, âge %.0f %% (durée prévue %@).", eh, ageH100, fmt(nomH)))
         } else {
             lines.append("Efficacité : pas encore assez de données après le démarrage (12 h nécessaires).")
             lines.append(String(format: "Santé selon l'âge seulement : %.0f %% (durée prévue %@).", ageH100, fmt(nomH)))
         }
+        // Yoyo après les repas : normale = médiane des repas en phase stable des sites précédents
+        var pastY: [Double] = []
+        for p in pastRaw {
+            for m in cleanMeals(ds, from: p.start.addingTimeInterval(st.hours * 3600), to: p.end.addingTimeInterval(-5 * 3600)) {
+                if let y = mealYoyo(ds, m) { pastY.append(y) }
+            }
+        }
+        let yNormal = pastY.count >= 4 ? (med(pastY) ?? 20) : 20
+        let curMeals = cleanMeals(ds, from: site.addingTimeInterval(curStartH * 3600), to: now.addingTimeInterval(-5 * 3600))
+        let ySeries: [[Double]] = curMeals.compactMap { m in mealYoyo(ds, m).map { [m.timeIntervalSince1970, $0] } }
+        let yNow = ySeries.count >= 2 ? med(ySeries.suffix(3).map { $0[1] }) : nil
+        let yHealth = yNow.map { yoyoHealth($0, normal: yNormal) }
+        if let y = yNow, let yh = yHealth {
+            health = min(health, yh)
+            lines.append(String(format: "Yoyo après les repas : %.0f mg/dL de rebonds (médiane des 3 derniers repas), normale %.0f%@. Santé yoyo %.0f %%.",
+                                y, yNormal, pastY.count >= 4 ? String(format: " sur %d repas de tes sites précédents", pastY.count) : " (valeur de départ)", yh))
+        } else {
+            lines.append("Yoyo après les repas : pas encore 2 repas exploitables depuis la fin du démarrage.")
+        }
+        lines.append(String(format: "Santé globale = la plus basse (efficacité, âge, yoyo) : %.0f %%.", health))
+
         var remaining = ageLeft
         var why = "durée prévue du site"
         if let eta = etaEff, eta < remaining {
             remaining = eta
             why = "l'efficacité baisse vers le seuil d'usure"
         }
-        let worn = (effNow.map { $0 <= thr } ?? false) || ageH >= nomH
+        let yoyoWorn = (yHealth ?? 100) <= 40
+        let worn = (effNow.map { $0 <= thr } ?? false) || ageH >= nomH || yoyoWorn
         if worn {
-            lines.append(ageH >= nomH ? "Durée prévue atteinte : site à changer." : "Efficacité sous le seuil : site à changer.")
+            lines.append(ageH >= nomH ? "Durée prévue atteinte : site à changer."
+                : yoyoWorn ? "Trop de yoyo après les repas : site probablement usé, à changer."
+                : "Efficacité sous le seuil : site à changer.")
         } else {
             lines.append(String(format: "Reste environ %@ (fin vers le %@), limité par %@.", fmt(remaining),
                                 IAFormat.dayTime.string(from: now.addingTimeInterval(remaining * 3600)), why))
@@ -548,6 +615,10 @@ enum IASiteGauge {
         r.cvNow = cvS.last?[1]
         r.ageHealthNow = ageH100
         r.effHealthNow = effNow.map { effHealth($0) }
+        r.yoyoSeries = ySeries
+        r.yoyoNow = yNow
+        r.yoyoNormal = yNormal
+        r.yoyoHealthNow = yHealth
         r.past = past
         last = r
         return r
@@ -733,6 +804,18 @@ struct IASiteView: View {
                                  detail: gauge?.trendPerH.map { String(format: "tendance %@%.0f pts/jour", $0 >= 0 ? "+" : "", $0 * 24) } ?? "normale au centre")
                 }
                 NavigationLink {
+                    let n = gauge?.yoyoNormal ?? 20
+                    IASiteParamDetail(title: "Yoyo après les repas", unit: "mg/dL", points: gauge?.yoyoSeries ?? [], domain: 0 ... max(200, n + 160),
+                                      lines: [("Normale", n, .secondary), ("Usé", n + 80, .red)], projection: nil,
+                                      text: "Pour chaque repas (au moins 10 g avec bolus, sans autre repas dans les 4 h) : somme des rebonds de 25 mg/dL ou plus dans les 5 h, au-delà de la montée et de la descente normales du repas. Un site qui absorbe mal donne souvent plus de yoyo. Normale apprise sur les repas de tes sites précédents. Compte dans la santé globale (médiane des 3 derniers repas).")
+                } label: {
+                    let n = gauge?.yoyoNormal ?? 20
+                    IASiteCursor(title: "Yoyo après les repas", value: gauge?.yoyoNow.map { max(0, 2 * (n + 40) - $0) }, domain: (n - 40) ... (n + 120),
+                                 zones: [(n, .red), (n + 60, .orange), (n + 120, .green)], center: nil,
+                                 valueText: gauge?.yoyoNow.map { String(format: "%.0f mg/dL", $0) } ?? "?",
+                                 detail: gauge?.yoyoHealthNow.map { String(format: "santé yoyo %.0f %%, normale %.0f mg/dL", $0, n) } ?? "pas encore 2 repas exploitables")
+                }
+                NavigationLink {
                     IASiteParamDetail(title: "Stabilité glycémique", unit: "%", points: gauge?.cvSeries ?? [], domain: 0 ... 60,
                                       lines: gauge?.normalCV.map { n -> [(String, Double, Color)] in [("Normale", n, Color.secondary), ("Instable", n + 10, Color.orange)] } ?? [],
                                       projection: nil,
@@ -745,7 +828,7 @@ struct IASiteView: View {
                                  detail: gauge?.normalCV.map { String(format: "normale %.0f %%", $0) } ?? "")
                 }
             } header: { Text("Jauges") } footer: {
-                Text("Touche une jauge pour voir son évolution depuis la pose. Santé globale = la plus basse entre efficacité et âge.")
+                Text("Touche une jauge pour voir son évolution depuis la pose. Santé globale = la plus basse entre efficacité, âge et yoyo après les repas. La stabilité est seulement indicative.")
             }
 
             Section {

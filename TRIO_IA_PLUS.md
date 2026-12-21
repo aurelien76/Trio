@@ -42,7 +42,8 @@ Dans les Réglages, entre Configuration de Trio et Assistance et communauté.
 - Démarrage non compté comme de l'usure. Il se termine quand l'efficacité sur 4 h revient à 90 % de la normale (réglable) deux heures de suite, au plus tard après 2 fois le démarrage appris (12 h minimum).
 - Curseur centré sur 100 %, seuil d'usure réglable (80 % par défaut), courbe de l'efficacité du site en cours, tendance en points par jour.
 - **Âge** : durée prévue réglable (4 jours par défaut). Santé selon l'âge 100 % jusqu'aux 3/4, 40 % (usé) à la durée prévue, 0 % à 1,5 fois.
-- **Santé** = la plus basse entre efficacité et âge. **Durée restante** = la plus courte entre le temps avant la durée prévue et le temps avant que la tendance d'efficacité atteigne le seuil.
+- **Yoyo après les repas** : pour chaque repas propre (10 g ou plus avec bolus, pas d'autre repas dans les 4 h), somme des rebonds de 25 mg/dL ou plus dans les 5 h au-delà de la montée et descente normales. Comparé à la normale apprise sur les repas des sites précédents. Beaucoup de yoyo = site probablement usé.
+- **Santé** = la plus basse entre efficacité, âge et yoyo (la stabilité glycémique est affichée à titre indicatif). **Durée restante** = la plus courte entre le temps avant la durée prévue et le temps avant que la tendance d'efficacité atteigne le seuil.
 - Liste des sites précédents : efficacité au début, à la fin, plus basse, heure où le seuil a été atteint, pour comparer.
 - Lien automatique avec l'amorce de canule de la pompe (Medtronic), réinitialisation manuelle possible, alerte facultative une seule fois par site.
 
