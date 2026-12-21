@@ -355,7 +355,10 @@ struct IARileyBatteryBadge: View {
     private func estimate() async {
         let r = await IABattery.load(.riley)
         days = r.eta10.map { max(0, $0.timeIntervalSinceNow / 86400) }
-        timerAge = IABatteryTimer.isOn(.riley)
-            ? await IABatteryTimer.chargeDate(.riley).map { Date().timeIntervalSince($0) / 86400 } : nil
+        if IABatteryTimer.isOn(.riley), let c = await IABatteryTimer.chargeDate(.riley) {
+            timerAge = Date().timeIntervalSince(c) / 86400
+        } else {
+            timerAge = nil
+        }
     }
 }

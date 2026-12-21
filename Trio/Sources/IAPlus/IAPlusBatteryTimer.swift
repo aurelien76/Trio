@@ -90,6 +90,54 @@ enum IABatteryTimer {
         Task { await reschedule(k) }
     }
 
+    // MARK: Baisse inhabituelle (pile rechargeable régulée de la pompe)
+
+    static func dropOn() -> Bool { UserDefaults.standard.object(forKey: key(.pump, "dropOn")) as? Bool ?? true }
+    static func setDropOn(_ v: Bool) { UserDefaults.standard.set(v, forKey: key(.pump, "dropOn")); Foundation.NotificationCenter.default.post(name: changed, object: nil) }
+    static func dropPts() -> Int { int(.pump, "dropPts", 5) }
+    static func setDropPts(_ v: Int) { UserDefaults.standard.set(v, forKey: key(.pump, "dropPts")); Foundation.NotificationCenter.default.post(name: changed, object: nil) }
+
+    struct DropState {
+        let plateau: Double?
+        let recent: Double?
+        let detectedAt: Date?
+    }
+
+    /// Plateau = médiane des mesures de la charge en cours (sans les 2 premières heures ni les 3 dernières),
+    /// récent = médiane des 3 dernières mesures. Baisse si récent ≤ plateau − N points.
+    static func dropState() async -> DropState {
+        guard let charge = await chargeDate(.pump) else { return DropState(plateau: nil, recent: nil, detectedAt: nil) }
+        let pts = await IABattery.load(.pump).points.filter { $0.date > charge.addingTimeInterval(2 * 3600) }
+        func med(_ v: [Double]) -> Double? {
+            guard !v.isEmpty else { return nil }
+            let s = v.sorted()
+            return s.count % 2 == 1 ? s[s.count / 2] : (s[s.count / 2 - 1] + s[s.count / 2]) / 2
+        }
+        let cut = Date().addingTimeInterval(-3 * 3600)
+        let base = pts.filter { $0.date < cut }.map(\.percent)
+        let plateau = base.count >= 6 ? med(base) : nil
+        let recent = pts.count >= 3 ? med(pts.suffix(3).map(\.percent)) : nil
+        let forCharge = UserDefaults.standard.double(forKey: key(.pump, "dropFor"))
+        let at = UserDefaults.standard.double(forKey: key(.pump, "dropAt"))
+        let detected = abs(forCharge - charge.timeIntervalSince1970) < 1 && at > 0 ? Date(timeIntervalSince1970: at) : nil
+        return DropState(plateau: plateau, recent: recent, detectedAt: detected)
+    }
+
+    /// Vérifie toutes les 20 min ; une seule alerte par charge
+    static func checkDrop() async {
+        guard isOn(.pump), dropOn(), let charge = await chargeDate(.pump) else { return }
+        let st = await dropState()
+        guard st.detectedAt == nil, let p = st.plateau, let r = st.recent, r <= p - Double(dropPts()) else { return }
+        UserDefaults.standard.set(charge.timeIntervalSince1970, forKey: key(.pump, "dropFor"))
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: key(.pump, "dropAt"))
+        await MainActor.run { Foundation.NotificationCenter.default.post(name: changed, object: nil) }
+        let c = UNMutableNotificationContent()
+        c.title = "Pile de la pompe : baisse inhabituelle"
+        c.body = String(format: "Le niveau est passé de %.0f %% à %.0f %%. Une pile rechargeable régulée peut s'arrêter bientôt : recharge-la ou change-la dès que possible.", p, r)
+        c.sound = .default
+        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "iaplus.batt.pumpdrop", content: c, trigger: nil))
+    }
+
     static func recharged(_ k: IABatteryKind, at d: Date = Date()) {
         IABatteryMarkers.add(k, d)
         settingsChanged(k)
@@ -159,12 +207,13 @@ extension Color {
 struct IAPumpBatteryTimerBadge: View {
     @State private var on = IABatteryTimer.isOn(.pump)
     @State private var age: Double?
+    @State private var drop = false
     @State private var tick = 0
 
     var body: some View {
         Group {
             if on {
-                let lvl = age.map { IABatteryTimer.level(.pump, ageDays: $0) } ?? 0
+                let lvl = drop ? 2 : (age.map { IABatteryTimer.level(.pump, ageDays: $0) } ?? 0)
                 HStack {
                     Image(systemName: "candybarphone").font(.caption).foregroundStyle(.secondary)
                     Image(systemName: ["battery.100", "battery.50", "battery.25"][lvl])
@@ -172,6 +221,9 @@ struct IAPumpBatteryTimerBadge: View {
                         .foregroundStyle(age == nil ? Color.secondary : IABatteryTimer.color(.pump, lvl))
                     Text(age.map { String(format: "%.1f j", $0) } ?? "? j")
                         .font(.callout).fontWeight(.bold).fontDesign(.rounded)
+                    if drop {
+                        Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(IABatteryTimer.color(.pump, 2))
+                    }
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text("Pile de la pompe, jours depuis la recharge"))
@@ -186,6 +238,12 @@ struct IAPumpBatteryTimerBadge: View {
     private func refresh() async {
         on = IABatteryTimer.isOn(.pump)
         age = await IABatteryTimer.chargeDate(.pump).map { Date().timeIntervalSince($0) / 86400 }
+        if on, IABatteryTimer.dropOn() {
+            let st = await IABatteryTimer.dropState()
+            drop = st.detectedAt != nil
+        } else {
+            drop = false
+        }
     }
 }
 
@@ -207,6 +265,9 @@ struct IABatteryTimerSection: View {
     @State private var cR = Color.red
     @State private var pickDate = Date()
     @State private var durations: [(from: Date, to: Date)] = []
+    @State private var dropOn = true
+    @State private var dropPts = 5
+    @State private var drop: IABatteryTimer.DropState?
     @State private var loaded = false
 
     var body: some View {
@@ -282,6 +343,29 @@ struct IABatteryTimerSection: View {
                         .onChange(of: cR) { if loaded { IABatteryTimer.setColor(kind, 2, cR) } }
                 }
 
+                if kind == .pump {
+                    Section {
+                        Toggle("Alerte de baisse inhabituelle", isOn: $dropOn)
+                            .onChange(of: dropOn) { if loaded { IABatteryTimer.setDropOn(dropOn) } }
+                        if dropOn {
+                            Stepper("Baisse de \(dropPts) points", value: $dropPts, in: 2 ... 30)
+                                .onChange(of: dropPts) { if loaded { IABatteryTimer.setDropPts(dropPts) } }
+                            if let p = drop?.plateau {
+                                Text(String(format: "Niveau habituel de cette charge : %.0f %%", p)).font(.caption)
+                            } else {
+                                Text("Niveau habituel en cours de mesure (quelques heures après la recharge).").font(.caption).foregroundStyle(.secondary)
+                            }
+                            if let r = drop?.recent { Text(String(format: "Dernières mesures : %.0f %%", r)).font(.caption) }
+                            if let d = drop?.detectedAt {
+                                Text("Baisse détectée le \(IAFormat.dayTime.string(from: d)) : recharge conseillée.").font(.caption).bold()
+                                    .foregroundStyle(IABatteryTimer.color(.pump, 2))
+                            }
+                        }
+                    } header: { Text("Baisse inhabituelle") } footer: {
+                        Text("En fin de charge, certaines piles régulées faiblissent un peu pendant les envois radio : le pourcentage passe sous son niveau habituel. Selon la marque, ça prévient quelques heures avant l'arrêt, ou pas du tout. Ça complète le suivi en jours, sans le remplacer.")
+                    }
+                }
+
                 Section {
                     Toggle("Rappel de recharge", isOn: $remind)
                         .onChange(of: remind) { if loaded { IABatteryTimer.setRemindOn(kind, remind) } }
@@ -318,6 +402,9 @@ struct IABatteryTimerSection: View {
         cO = IABatteryTimer.color(kind, 1)
         cR = IABatteryTimer.color(kind, 2)
         durations = await IABatteryTimer.previousDurations(kind)
+        dropOn = IABatteryTimer.dropOn()
+        dropPts = IABatteryTimer.dropPts()
+        if kind == .pump { drop = await IABatteryTimer.dropState() }
         try? await Task.sleep(nanoseconds: 100_000_000)
         loaded = true
     }

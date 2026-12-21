@@ -387,6 +387,7 @@ enum IAPlusBoot {
             Task {
                 await IABatteryTimer.reschedule(.pump)
                 await IABatteryTimer.reschedule(.riley)
+                await IABatteryTimer.checkDrop()
             }
             IASiteGauge.refreshIfStale()
             if IASiteAlertSettings.enabled {
