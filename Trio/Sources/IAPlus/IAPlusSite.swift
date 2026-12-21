@@ -283,6 +283,12 @@ enum IASiteGauge {
         set { UserDefaults.standard.set(newValue, forKey: "iaplus.site.wornEff") }
     }
 
+    /// Fin du démarrage : efficacité (sur 4 h) revenue à au moins ce % de la normale, 2 heures de suite
+    static var startupEff: Double {
+        get { UserDefaults.standard.object(forKey: "iaplus.site.startupEff") as? Double ?? 90 }
+        set { UserDefaults.standard.set(newValue, forKey: "iaplus.site.startupEff") }
+    }
+
     /// Durée prévue d'un site (h), 4 jours par défaut
     static var nominalH: Double {
         get { UserDefaults.standard.object(forKey: "iaplus.site.nominalH") as? Double ?? 96 }
@@ -398,6 +404,29 @@ enum IASiteGauge {
         let refNeed = refFromPast ?? (cur.count >= 3 ? curEarly : nil)
         let refSites = refFromPast != nil ? pastRaw.count : 0
 
+        // Démarrage du site en cours : terminé quand l'efficacité sur 4 h revient à la normale (2 heures de suite),
+        // au plus tard à une durée maximale (2 fois le démarrage appris, 12 h minimum)
+        let maxStartH = max(12, 2 * st.hours)
+        var startEndH: Double?
+        var startEffNow: Double?
+        if let ref = refNeed {
+            var ok = 0
+            var h = 2.0
+            while h <= min(ageH, maxStartH) {
+                let a = site.addingTimeInterval(max(0, h - 4) * 3600), b = site.addingTimeInterval(h * 3600)
+                if let n = need(ds, a, b) {
+                    let e = ref / n * 100
+                    startEffNow = e
+                    ok = e >= startupEff ? ok + 1 : 0
+                    if ok >= 2 { startEndH = h; break }
+                }
+                h += 1
+            }
+        }
+        let inStartup = startEndH == nil && ageH < maxStartH
+        let curStartH = startEndH ?? (ageH >= maxStartH ? maxStartH : st.hours)
+        let curS = series(ds, site: site, end: now, startupH: curStartH)
+
         var past: [IASitePast] = []
         if let ref = refNeed {
             for p in pastRaw {
@@ -430,8 +459,11 @@ enum IASiteGauge {
         let ageLeft = max(0, nomH - ageH)
 
         // Phase 1 : démarrage, un besoin plus élevé est normal
-        if ageH < st.hours {
-            lines.append(String(format: "Démarrage : encore environ %.0f h. Un besoin plus élevé est habituel, ce n'est pas de l'usure.", max(0, st.hours - ageH)))
+        if inStartup {
+            lines.append(String(format: "Démarrage en cours : il se termine quand l'efficacité revient à %.0f %% de la normale deux heures de suite, au plus tard après %.0f h. Un besoin plus élevé est habituel, ce n'est pas de l'usure.", startupEff, maxStartH))
+            if let e = startEffNow {
+                lines.append(String(format: "Efficacité du démarrage (4 dernières heures) : %.0f %% de la normale.", e))
+            }
             var r = IASiteGaugeResult(score: 100, site: site, source: source, ageH: ageH, lifeH: nomH, needRise: nil, cvRecent: nil,
                                       cvDay1: nil, computedAt: now, lines: lines, phase: "Démarrage", startupH: st.hours,
                                       startupExcess: st.excess, wearSites: nil, remainingH: ageLeft)
@@ -439,13 +471,19 @@ enum IASiteGauge {
             r.refSites = refSites
             r.past = past
             r.ageHealthNow = ageH100
+            r.efficiency = startEffNow
             r.healthSeries = [[site.timeIntervalSince1970, 100], [now.timeIntervalSince1970, 100]]
             last = r
             return r
         }
 
         // Phase 2 / 3 : efficacité = besoin normal / besoin actuel
-        let effPts = refNeed.map { ref in cur.map { (t: $0.t, e: ref / $0.need * 100) } } ?? []
+        if let e = startEndH {
+            lines.append(String(format: "Démarrage terminé après %.0f h : efficacité revenue à la normale.", e))
+        } else if ageH >= maxStartH {
+            lines.append(String(format: "Démarrage arrêté à la durée maximale (%.0f h) sans retour complet à la normale.", maxStartH))
+        }
+        let effPts = refNeed.map { ref in curS.map { (t: $0.t, e: ref / $0.need * 100) } } ?? []
         let effNow = effPts.count >= 2 ? med(effPts.suffix(2).map(\.e)) : effPts.last?.e
         let recent = effPts.filter { $0.t >= now.addingTimeInterval(-24 * 3600) }
         let sl = slope(recent) // points par heure
@@ -491,13 +529,13 @@ enum IASiteGauge {
             hSeries.append([p.t.timeIntervalSince1970, min(effHealth(p.e), ageHealth(p.t.timeIntervalSince(site) / 3600))])
         }
         hSeries.append([now.timeIntervalSince1970, health])
-        let cvS: [[Double]] = cur.compactMap { p in cv(ds, p.t.addingTimeInterval(-12 * 3600), p.t).map { [p.t.timeIntervalSince1970, $0] } }
+        let cvS: [[Double]] = curS.compactMap { p in cv(ds, p.t.addingTimeInterval(-12 * 3600), p.t).map { [p.t.timeIntervalSince1970, $0] } }
         let normalCV = med(pastRaw.compactMap { p in
             cv(ds, p.start.addingTimeInterval(st.hours * 3600), p.start.addingTimeInterval((st.hours + 24) * 3600))
         })
         var r = IASiteGaugeResult(score: Int(health.rounded()), site: site, source: source, ageH: ageH, lifeH: nomH,
                                   needRise: effNow.map { 100 / $0 - 1 }, cvRecent: nil, cvDay1: nil, computedAt: now, lines: lines,
-                                  phase: worn ? "Usé" : "En marche", startupH: st.hours, startupExcess: st.excess, wearSites: nil,
+                                  phase: worn ? "Usé" : "En marche", startupH: curStartH, startupExcess: st.excess, wearSites: nil,
                                   remainingH: worn ? 0 : remaining)
         r.efficiency = effNow
         r.wornEff = thr
@@ -537,7 +575,7 @@ struct IASiteGaugeBadge: View {
                     .font(.callout)
                     .foregroundStyle(result?.phase == "Démarrage" ? Color.blue : IASiteGauge.color(result?.score))
                 // Efficacité par rapport à la normale (sinon santé selon l'âge)
-                Text(result?.phase == "Démarrage" ? "Démarrage"
+                Text(result?.phase == "Démarrage" ? (result?.efficiency.map { "Démarrage \(Int($0.rounded())) %" } ?? "Démarrage")
                     : (result?.efficiency.map { "\(Int($0.rounded())) %" } ?? result?.score.map { "\($0) %" } ?? "Site ?"))
                     .font(.callout).fontWeight(.bold).fontDesign(.rounded)
                     .foregroundStyle(.primary)
@@ -603,6 +641,7 @@ struct IASiteView: View {
     @State private var pct = IASiteAlertSettings.thresholdPct
     @State private var wornEff = IASiteGauge.wornEff
     @State private var nominalH = IASiteGauge.nominalH
+    @State private var startupEff = IASiteGauge.startupEff
     @State private var status = IASiteAlertSettings.lastCheckText
     @State private var checking = false
 
@@ -690,7 +729,7 @@ struct IASiteView: View {
                     let thr = gauge?.wornEff ?? IASiteGauge.wornEff
                     IASiteCursor(title: "Efficacité (sensibilité réelle)", value: gauge?.efficiency, domain: (thr - 15) ... (215 - thr),
                                  zones: [(thr, .red), (thr + (100 - thr) / 2, .orange), (215 - thr, .green)], center: 100,
-                                 valueText: gauge?.efficiency.map { String(format: "%.0f %%", $0) } ?? (gauge?.phase == "Démarrage" ? "démarrage" : "?"),
+                                 valueText: gauge?.efficiency.map { String(format: gauge?.phase == "Démarrage" ? "démarrage %.0f %%" : "%.0f %%", $0) } ?? (gauge?.phase == "Démarrage" ? "démarrage" : "?"),
                                  detail: gauge?.trendPerH.map { String(format: "tendance %@%.0f pts/jour", $0 >= 0 ? "+" : "", $0 * 24) } ?? "normale au centre")
                 }
                 NavigationLink {
@@ -714,6 +753,8 @@ struct IASiteView: View {
                     .onChange(of: wornEff) { IASiteGauge.wornEff = wornEff }
                 Stepper(String(format: "Durée prévue du site : %@", IASiteGauge.fmt(nominalH)), value: $nominalH, in: 24 ... 240, step: 12)
                     .onChange(of: nominalH) { IASiteGauge.nominalH = nominalH }
+                Stepper(String(format: "Fin du démarrage à %.0f %% d'efficacité", startupEff), value: $startupEff, in: 70 ... 100, step: 5)
+                    .onChange(of: startupEff) { IASiteGauge.startupEff = startupEff }
                 Button("Appliquer ces réglages") {
                     Task {
                         refreshing = true
