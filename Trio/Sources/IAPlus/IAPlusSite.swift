@@ -170,7 +170,8 @@ enum IASiteGauge {
             let enc = JSONEncoder()
             enc.dateEncodingStrategy = .secondsSince1970
             UserDefaults.standard.set(try? enc.encode(newValue), forKey: key)
-            Foundation.NotificationCenter.default.post(name: .iaSiteGaugeChanged, object: nil)
+            // Toujours sur le fil principal, sinon l'écran d'accueil ne se met pas à jour
+            DispatchQueue.main.async { Foundation.NotificationCenter.default.post(name: .iaSiteGaugeChanged, object: nil) }
         }
     }
 
@@ -661,6 +662,10 @@ struct IASiteGaugeBadge: View {
         .buttonStyle(.plain)
         .accessibilityLabel(Text("Santé du site de perfusion"))
         .onReceive(Foundation.NotificationCenter.default.publisher(for: .iaSiteGaugeChanged)) { _ in result = IASiteGauge.last }
+        .onReceive(Timer.publish(every: 120, on: .main, in: .common).autoconnect()) { _ in
+            result = IASiteGauge.last
+            IASiteGauge.refreshIfStale()
+        }
         .onAppear {
             result = IASiteGauge.last
             IASiteGauge.refreshIfStale()
@@ -679,6 +684,7 @@ struct IASiteGaugeBadge: View {
 enum IAPlusBoot {
     private static var started = false
     private static var last = Date.distantPast
+    private static var lastSiteCheck = Date.distantPast
     private static var observer: NSObjectProtocol?
 
     static func start() {
@@ -688,6 +694,11 @@ enum IAPlusBoot {
         observer = Foundation.NotificationCenter.default.addObserver(
             forName: .NSManagedObjectContextDidSave, object: nil, queue: .main
         ) { _ in
+            // Changement de site : vérifié toutes les 2 minutes (lecture très légère du dernier amorçage)
+            if Date().timeIntervalSince(lastSiteCheck) > 120 {
+                lastSiteCheck = Date()
+                IASiteGauge.refreshIfStale()
+            }
             guard Date().timeIntervalSince(last) > 20 * 60 else { return }
             last = Date()
             if IAPower.canRunHeavyWork { IAAnalysisEngine.runIfStale() }
