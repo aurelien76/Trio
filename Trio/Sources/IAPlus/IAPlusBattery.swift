@@ -156,11 +156,19 @@ enum IABattery {
             if let i = all.firstIndex(where: { $0.date >= m }), !starts.contains(i) { starts.append(i) }
         }
         starts.sort()
+        // Changement noté à la main après la dernière mesure : nouvelle pile en attente de mesure
+        let pendingMarker = IABatteryMarkers.dates(kind).last.flatMap { m in m > all.last!.date ? m : nil }
+        if pendingMarker != nil { starts.append(all.count) }
         var cycles: [IABatteryCycle] = []
         for (k, s) in starts.enumerated() where k + 1 < starts.count {
             let e = starts[k + 1] - 1
             guard e > s else { continue }
             cycles.append(IABatteryCycle(start: all[s].date, end: all[e].date, startPct: all[s].percent, endPct: all[e].percent))
+        }
+        if let m = pendingMarker {
+            return IABatteryReport(points: [], start: IABatteryPoint(date: m, percent: 100), current: nil, perDay: nil, eta10: nil,
+                                   previous: Array(cycles.suffix(6)),
+                                   note: "Pile changée le \(IAFormat.dayTime.string(from: m)), en attente de la première mesure de la pompe (à la prochaine boucle).")
         }
         let seg = Array(all[starts.last!...])
         let first = seg.first!, last = seg.last!
@@ -204,6 +212,8 @@ struct IABatteryView: View {
                     if let s = r.start, let c = r.current {
                         row("Départ de la pile", "\(Int(s.percent)) % le \(IAFormat.dayTime.string(from: s.date))")
                         row("Actuel", "\(Int(c.percent)) %")
+                    } else if let s = r.start {
+                        row("Pile changée le", IAFormat.dayTime.string(from: s.date))
                     }
                     if let p = r.perDay { row("Consommation moyenne", String(format: "%.1f %% par jour", p)) }
                     if let e = r.eta10 {
