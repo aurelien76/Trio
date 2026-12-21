@@ -321,8 +321,8 @@ struct IAPumpBatteryDaysTag: View {
             if IABatteryTimer.isOn(.pump), let age {
                 let lvl = drop ? 2 : IABatteryTimer.level(.pump, ageDays: age)
                 HStack(spacing: 2) {
-                    Text(String(format: "%.1f j", age))
-                        .font(.caption).bold()
+                    Text(age < 1 ? String(format: "%.0f h", age * 24) : String(format: "%.1f j", age))
+                        .font(.callout).fontWeight(.bold).fontDesign(.rounded)
                         .foregroundStyle(IABatteryTimer.color(.pump, lvl))
                     if drop {
                         Image(systemName: "exclamationmark.triangle.fill").font(.caption2).foregroundStyle(IABatteryTimer.color(.pump, 2))

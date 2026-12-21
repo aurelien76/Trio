@@ -99,9 +99,10 @@ struct PumpView: View {
                             Image(systemName: "battery.100")
                                 .font(.callout)
                                 .foregroundStyle(IABatteryTimer.homeColor ?? batteryColor) // Trio IA+ : couleur selon les jours si rechargeable
-                            Text(((battery.first?.percent ?? 100) / 100).formatted(.wholePercent))
-                                .font(.callout).fontWeight(.bold).fontDesign(.rounded)
-                                .foregroundStyle(IABatteryTimer.homeColor ?? Color.primary)
+                            if !IABatteryTimer.isOn(.pump) { // Trio IA+ : en rechargeable, durée d'utilisation à la place du %
+                                Text(((battery.first?.percent ?? 100) / 100).formatted(.wholePercent))
+                                    .font(.callout).fontWeight(.bold).fontDesign(.rounded)
+                            }
                             IAPumpBatteryDaysTag() // Trio IA+ : jours depuis la recharge
                         }
                         .accessibilityElement(children: .ignore)
