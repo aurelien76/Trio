@@ -108,6 +108,7 @@ struct IASiteGaugeResult: Codable {
     var startupH: Double? = nil
     var startupExcess: Double? = nil
     var wearSites: Int? = nil
+    var remainingH: Double? = nil // durée de vie restante estimée
 }
 
 /// Démarrage habituel d'un site, appris sur les sites précédents
@@ -318,7 +319,8 @@ enum IASiteGauge {
             lines.append("Calcul : site neuf, score 100 % pendant le démarrage.")
             let r = IASiteGaugeResult(score: 100, site: site, source: source, ageH: ageH, lifeH: lifeH, needRise: nil, cvRecent: nil,
                                       cvDay1: nil, computedAt: now, lines: lines, phase: "Démarrage", startupH: st.hours,
-                                      startupExcess: st.excess, wearSites: st.wearH == nil ? nil : st.wearSites)
+                                      startupExcess: st.excess, wearSites: st.wearH == nil ? nil : st.wearSites,
+                                      remainingH: max(0, lifeH - ageH))
             last = r
             return r
         }
@@ -356,6 +358,18 @@ enum IASiteGauge {
             lines.append(String(format: "Stabilité : %.0f %% (variabilité %.0f %% sur 12 h contre %.0f %% après le démarrage).", stabScore * 100, b, a))
         }
         let score = Int((100 * (0.4 * ageScore + 0.4 * needScore + 0.2 * stabScore)).rounded())
+        // Durée de vie restante : jusqu'au début d'usure habituel, raccourcie si le besoin dérive plus vite que d'habitude
+        let byAge = max(0, lifeH - ageH)
+        var byDrift: Double?
+        if let r = rise, r > 0.03, ageH > st.hours + 6 {
+            let rate = r / (ageH - st.hours) // dérive par heure depuis la fin du démarrage
+            byDrift = max(0, (0.15 - r) / rate)
+        }
+        let remaining = min(byAge, byDrift ?? .infinity)
+        lines.append(String(format: "Durée de vie restante estimée : %@ (fin vers le %@), %@.",
+                            IASiteGauge.fmt(remaining), IAFormat.dayTime.string(from: now.addingTimeInterval(remaining * 3600)),
+                            byDrift.map { $0 < byAge ? String(format: "le besoin dérive plus vite que d'habitude (+%.0f %%)", (rise ?? 0) * 100) : "dérive dans la normale" }
+                                ?? "selon ta durée habituelle, sans dérive notable"))
         let worn = (rise ?? 0) >= 0.15 || score < 60
         let phase = worn ? "Usure" : "Stable"
         lines.append(worn
@@ -364,9 +378,13 @@ enum IASiteGauge {
         lines.append("Calcul : 40 % âge + 40 % absorption + 20 % stabilité = \(score) %.")
         let r = IASiteGaugeResult(score: score, site: site, source: source, ageH: ageH, lifeH: lifeH, needRise: rise, cvRecent: cvR,
                                   cvDay1: cv1, computedAt: now, lines: lines, phase: phase, startupH: st.hours, startupExcess: st.excess,
-                                  wearSites: st.wearH == nil ? nil : st.wearSites)
+                                  wearSites: st.wearH == nil ? nil : st.wearSites, remainingH: worn ? 0 : remaining)
         last = r
         return r
+    }
+
+    static func fmt(_ h: Double) -> String {
+        h >= 24 ? String(format: "%.1f j", h / 24) : String(format: "%.0f h", h)
     }
 
     static func color(_ score: Int?) -> Color {
@@ -389,6 +407,12 @@ struct IASiteGaugeBadge: View {
                 Text(result?.phase == "Démarrage" ? "Démarrage" : (result?.score.map { "\($0) %" } ?? "Site ?"))
                     .font(.callout).fontWeight(.bold).fontDesign(.rounded)
                     .foregroundStyle(.primary)
+                if let r0 = result?.remainingH, let at = result?.computedAt, result?.site != nil {
+                    let rem = max(0, r0 - Date().timeIntervalSince(at) / 3600)
+                    Text(rem <= 0 ? "à changer" : IASiteGauge.fmt(rem))
+                        .font(.caption).bold()
+                        .foregroundStyle(rem <= 0 ? Color.red : Color.secondary)
+                }
             }
         }
         .buttonStyle(.plain)
