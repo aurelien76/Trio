@@ -216,7 +216,11 @@ struct IAChartChatPanel: View {
         if let s = ds.siteChanges.last(where: { $0 <= a }) {
             t.append("Site posé le \(f.string(from: s)), soit \(Int(a.timeIntervalSince(s) / 3600)) h avant la zone.")
         }
-        if let g = IASiteGauge.last?.score { t.append("Santé du site actuelle : \(g) %, phase \(IASiteGauge.last?.phase ?? "inconnue") (démarrage ≈ \(Int(IASiteGauge.last?.startupH ?? 10)) h, besoin plus élevé normal, puis stable, puis usure).") }
+        if let gl = IASiteGauge.last, let g = gl.score {
+            let eff = gl.efficiency.map { String(format: "%.0f %% de la normale", $0) } ?? "non mesurée"
+            let ph = gl.phase ?? "inconnu"
+            t.append("Santé du site actuelle : \(g) %, état \(ph), efficacité \(eff) (démarrage ≈ \(Int(gl.startupH ?? 10)) h avec besoin plus élevé normal).")
+        }
         t.append("Réglages : basal " + ds.profile.basal.map { "\(IAFormat.hm($0.minute)) \(String(format: "%.2f", $0.value))" }.joined(separator: ", ")
             + " ; ratios " + ds.profile.cr.map { "\(IAFormat.hm($0.minute)) \(String(format: "%.1f", $0.value))" }.joined(separator: ", ")
             + " ; ISF " + ds.profile.isf.map { "\(IAFormat.hm($0.minute)) \(String(format: "%.0f", $0.value))" }.joined(separator: ", "))

@@ -36,15 +36,15 @@ Dans les Réglages, entre Configuration de Trio et Assistance et communauté.
 - Réglages IA (Claude, OpenAI, Gemini, Ollama local, toute API compatible OpenAI), modèle de secours, bouton de test.
 
 ### Site de perfusion
-- Jauge sous les piles sur l'accueil, 100 % neuf à 0 % usé, avec la durée de vie restante estimée à côté (ou « à changer »).
-- Lien automatique avec l'amorce de canule de la pompe (Medtronic), réinitialisation manuelle possible.
-- 3 phases, apprises rétroactivement sur les sites des 30 derniers jours.
-  - Démarrage. Durée et surplus d'insuline appris, pas compté comme de l'usure.
-  - Stable. La jauge baisse déjà avec l'âge, et l'absorption est comparée à la phase stable des sites précédents puis à celle du site en cours.
-  - Usure. Début d'usure appris (première période de 12 h où le besoin dépasse de 15 % la phase stable du même site).
-- Durée de vie restante. Temps jusqu'au début d'usure habituel, raccourci si le besoin dérive plus vite que d'habitude.
-- Score 40 % âge, 40 % absorption, 20 % stabilité, détaillé dans la fiche. Recalcul toutes les 6 h (2 h pendant le démarrage).
-- Barre en 3 couleurs avec « tu es ici », alerte facultative une seule fois par site.
+- Jauge sous les piles sur l'accueil : efficacité du site par rapport à la normale, avec la durée de vie restante à côté (ou « à changer »).
+- **Efficacité = besoin d'insuline normal ÷ besoin actuel** sur 12 h glissantes. Le besoin compte toute l'insuline qui a agi (basal, temporaires, SMB, bolus, moins la variation d'IOB), moins celle des repas (glucides ÷ ratio), plus celle qui aurait manqué pour revenir à la glycémie de départ (écart ÷ sensibilité), rapporté au basal programmé.
+- **Normale** = besoin médian de tes sites précédents en début de phase stable, calculé rétroactivement sur 30 jours.
+- Démarrage (durée et surplus appris) non compté : un besoin plus élevé est normal les premières heures.
+- Curseur centré sur 100 %, seuil d'usure réglable (80 % par défaut), courbe de l'efficacité du site en cours, tendance en points par jour.
+- **Âge** : durée prévue réglable (4 jours par défaut). Santé selon l'âge 100 % jusqu'aux 3/4, 40 % (usé) à la durée prévue, 0 % à 1,5 fois.
+- **Santé** = la plus basse entre efficacité et âge. **Durée restante** = la plus courte entre le temps avant la durée prévue et le temps avant que la tendance d'efficacité atteigne le seuil.
+- Liste des sites précédents : efficacité au début, à la fin, plus basse, heure où le seuil a été atteint, pour comparer.
+- Lien automatique avec l'amorce de canule de la pompe (Medtronic), réinitialisation manuelle possible, alerte facultative une seule fois par site.
 
 ### Piles
 - Pile de la pompe avec symbole pompe, pile du RileyLink / OrangeLink avec symbole antenne, sur l'accueil.

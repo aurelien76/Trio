@@ -977,6 +977,8 @@ enum InsulinAIService {
                     if let h = g.startupH { info["duree_demarrage_habituelle_h"] = Int(h) }
                     if let e = g.startupExcess { info["surplus_besoin_demarrage_pct"] = Int((e * 100).rounded()) }
                     if let r = g.needRise { info["derive_besoin_vs_phase_stable_pct"] = Int((r * 100).rounded()) }
+                    if let e = g.efficiency { info["efficacite_site_vs_normale_pct"] = Int(e.rounded()) }
+                    if let t = g.trendPerH { info["tendance_efficacite_points_par_jour"] = Int((t * 24).rounded()) }
                     out["site_perfusion"] = info
                 }
             } else {
