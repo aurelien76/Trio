@@ -56,7 +56,9 @@ enum IARileyBattery {
         arr.append([now, Double(pct)])
         arr.removeAll { $0.first ?? 0 < now - 90 * 86400 }
         UserDefaults.standard.set(arr, forKey: key)
+        let jumped = arr.count >= 2 && arr[arr.count - 1][1] >= arr[arr.count - 2][1] + 15
         DispatchQueue.main.async { Foundation.NotificationCenter.default.post(name: changed, object: nil) }
+        if jumped, IABatteryTimer.isOn(.riley) { Task { await IABatteryTimer.reschedule(.riley) } }
     }
 
     static func start() {
@@ -207,6 +209,7 @@ struct IABatteryView: View {
 
     var body: some View {
         List {
+            IABatteryTimerSection(kind: kind) { Task { self.r = await IABattery.load(kind) } }
             if let r {
                 Section {
                     if let s = r.start, let c = r.current {
@@ -262,7 +265,7 @@ struct IABatteryView: View {
 
                 Section {
                     Button(kind == .pump ? "J'ai changé la pile maintenant" : "J'ai rechargé ou changé la pile maintenant") {
-                        IABatteryMarkers.add(kind)
+                        IABatteryTimer.recharged(kind)
                         Task { self.r = await IABattery.load(kind) }
                     }
                 } footer: {
@@ -306,6 +309,7 @@ struct IARileyBatteryBadge: View {
     @State private var p = IARileyBattery.latest
     @State private var seen = IARileyBattery.lastSeen
     @State private var days: Double?
+    @State private var timerAge: Double?
 
     private var present: Bool {
         let recent = [p?.date, seen].compactMap { $0 }.max()
@@ -318,10 +322,15 @@ struct IARileyBatteryBadge: View {
                 HStack(spacing: 4) {
                     Image(systemName: "antenna.radiowaves.left.and.right")
                         .font(.caption)
-                        .foregroundStyle(p.map { $0.percent > 30 ? Color.green : $0.percent > 15 ? Color.orange : Color.red } ?? Color.secondary)
+                        .foregroundStyle(timerAge.map { IABatteryTimer.color(.riley, IABatteryTimer.level(.riley, ageDays: $0)) }
+                            ?? p.map { $0.percent > 30 ? Color.green : $0.percent > 15 ? Color.orange : Color.red } ?? Color.secondary)
                     Text(p.map { "\(Int($0.percent)) %" } ?? "… %")
                         .font(.callout).fontWeight(.bold).fontDesign(.rounded)
-                    if let days {
+                    if let timerAge {
+                        Text(String(format: "%.1f j", timerAge))
+                            .font(.caption).bold()
+                            .foregroundStyle(IABatteryTimer.color(.riley, IABatteryTimer.level(.riley, ageDays: timerAge)))
+                    } else if let days {
                         Text(days >= 1 ? String(format: "%.0f j", days) : String(format: "%.0f h", days * 24))
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -337,11 +346,16 @@ struct IARileyBatteryBadge: View {
             seen = IARileyBattery.lastSeen
             Task { await estimate() }
         }
+        .onReceive(Foundation.NotificationCenter.default.publisher(for: IABatteryTimer.changed)) { _ in
+            Task { await estimate() }
+        }
         .task { await estimate() }
     }
 
     private func estimate() async {
         let r = await IABattery.load(.riley)
         days = r.eta10.map { max(0, $0.timeIntervalSinceNow / 86400) }
+        timerAge = IABatteryTimer.isOn(.riley)
+            ? await IABatteryTimer.chargeDate(.riley).map { Date().timeIntervalSince($0) / 86400 } : nil
     }
 }

@@ -91,7 +91,10 @@ struct PumpView: View {
 
                 // Trio IA+ : piles et site regroupés, plus serrés en hauteur
                 VStack(alignment: .leading, spacing: 6) {
-                    if (battery.first?.display) != nil, let shouldBatteryDisplay = battery.first?.display, shouldBatteryDisplay {
+                    IAPumpBatteryTimerBadge() // Trio IA+ : pile rechargeable suivie en jours
+                    if !IABatteryTimer.isOn(.pump), (battery.first?.display) != nil, let shouldBatteryDisplay = battery.first?.display,
+                       shouldBatteryDisplay
+                    {
                         HStack {
                             Image(systemName: "candybarphone") // Trio IA+ : symbole pompe
                                 .font(.caption)

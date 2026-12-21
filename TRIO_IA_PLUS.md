@@ -35,7 +35,7 @@ Trio IA+ ne touche ni au traitement du diabète ni à l'insuline.
 
 **Autres écrans**
 - Barre de quota IA en haut des Réglages.
-- Jauge du site sous la pile de la pompe, graphique de la pile au toucher (baisse moyenne, % par jour, date estimée à 10 %).
+- Jauge du site sous la pile de la pompe, pile du RileyLink / OrangeLink, graphique de la pile au toucher (baisse moyenne, % par jour, date estimée à 10 %), mode pile rechargeable 1,5 V régulée suivie en jours avec couleurs et rappels réglables.
 - Bouton « IA » sur la courbe d'accueil, petit chat en bas, zone à entourer au doigt pour demander la cause.
 - Case « Données IA » dans l'export des réglages pour changer de téléphone.
 

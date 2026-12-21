@@ -384,6 +384,10 @@ enum IAPlusBoot {
             guard Date().timeIntervalSince(last) > 20 * 60 else { return }
             last = Date()
             if IAPower.canRunHeavyWork { IAAnalysisEngine.runIfStale() }
+            Task {
+                await IABatteryTimer.reschedule(.pump)
+                await IABatteryTimer.reschedule(.riley)
+            }
             IASiteGauge.refreshIfStale()
             if IASiteAlertSettings.enabled {
                 Task.detached(priority: .background) { _ = await IASiteWatch.check() }
