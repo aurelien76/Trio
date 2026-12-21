@@ -107,6 +107,7 @@ struct IASiteGaugeResult: Codable {
     var phase: String? = nil
     var startupH: Double? = nil
     var startupExcess: Double? = nil
+    var wearSites: Int? = nil
 }
 
 /// Démarrage habituel d'un site, appris sur les sites précédents
@@ -115,6 +116,8 @@ struct IASiteStartup {
     let excess: Double? // surplus d'insuline délivré par la boucle pendant ce démarrage
     let stableRatio: Double? // besoin habituel en phase stable (délivré / basal)
     let sites: Int
+    var wearH: Double? = nil // début d'usure habituel (h après la pose), appris sur les sites passés
+    var wearSites: Int = 0
 }
 
 extension Notification.Name {
@@ -222,7 +225,29 @@ enum IASiteGauge {
             else { continue }
             ex.append(r / st - 1)
         }
-        return IASiteStartup(hours: hours, excess: median(ex), stableRatio: median(stables), sites: used)
+        // Début d'usure : première fenêtre de 12 h (après 40 h) où le besoin dépasse de 15 % la phase stable du même site.
+        // Un site changé avant toute dérive compte comme « au moins » sa durée : ignoré pour ne pas sous-estimer.
+        var wear: [Double] = []
+        for (i, s) in sites.enumerated() {
+            let next = i + 1 < sites.count ? sites[i + 1] : now
+            guard next.timeIntervalSince(s) >= 52 * 3600,
+                  let st = IASiteWear.ratio(ds, s.addingTimeInterval(16 * 3600), s.addingTimeInterval(40 * 3600)), st > 0
+            else { continue }
+            var h = 40.0
+            while s.addingTimeInterval((h + 12) * 3600) <= next {
+                if let r = IASiteWear.ratio(ds, s.addingTimeInterval(h * 3600), s.addingTimeInterval((h + 12) * 3600)), r / st >= 1.15 {
+                    wear.append(h + 6)
+                    break
+                }
+                h += 6
+            }
+        }
+        var res = IASiteStartup(hours: hours, excess: median(ex), stableRatio: median(stables), sites: used)
+        if wear.count >= 2 {
+            res.wearH = median(wear)
+            res.wearSites = wear.count
+        }
+        return res
     }
 
     @discardableResult static func refresh() async -> IASiteGaugeResult {
@@ -239,6 +264,7 @@ enum IASiteGauge {
         }
         let ds = await IAData.load(days: 8)
         let lifeH: Double = {
+            if let w = st.wearH { return w }
             if let sd = IAAnalysisSettings.last?.siteDays, let d1 = sd.first?.loopRatio,
                let worn = sd.first(where: { $0.day > 1 && $0.loopRatio > d1 * 1.15 })
             {
@@ -275,6 +301,11 @@ enum IASiteGauge {
         } else {
             lines.append(String(format: "Démarrage habituel : %.0f h par défaut (pas encore assez de sites complets pour l'apprendre).", st.hours))
         }
+        if let w = st.wearH {
+            lines.append(String(format: "Usure habituelle apprise sur %d sites : le besoin dérive vers %.0f h (%.1f jours) après la pose.", st.wearSites, w, w / 24))
+        } else {
+            lines.append(String(format: "Usure habituelle : %.0f h utilisées en attendant (pas encore 2 sites passés avec une dérive mesurée).", lifeH))
+        }
 
         // Phase 1 : démarrage. Le surplus de besoin est normal, il n'est pas compté comme de l'usure.
         if ageH < st.hours {
@@ -287,7 +318,7 @@ enum IASiteGauge {
             lines.append("Calcul : site neuf, score 100 % pendant le démarrage.")
             let r = IASiteGaugeResult(score: 100, site: site, source: source, ageH: ageH, lifeH: lifeH, needRise: nil, cvRecent: nil,
                                       cvDay1: nil, computedAt: now, lines: lines, phase: "Démarrage", startupH: st.hours,
-                                      startupExcess: st.excess)
+                                      startupExcess: st.excess, wearSites: st.wearH == nil ? nil : st.wearSites)
             last = r
             return r
         }
@@ -324,7 +355,8 @@ enum IASiteGauge {
             : "Phase 2, stable : pas de dérive notable.")
         lines.append("Calcul : 40 % âge + 40 % absorption + 20 % stabilité = \(score) %.")
         let r = IASiteGaugeResult(score: score, site: site, source: source, ageH: ageH, lifeH: lifeH, needRise: rise, cvRecent: cvR,
-                                  cvDay1: cv1, computedAt: now, lines: lines, phase: phase, startupH: st.hours, startupExcess: st.excess)
+                                  cvDay1: cv1, computedAt: now, lines: lines, phase: phase, startupH: st.hours, startupExcess: st.excess,
+                                  wearSites: st.wearH == nil ? nil : st.wearSites)
         last = r
         return r
     }
@@ -447,11 +479,16 @@ struct IASiteView: View {
                 }
                 Text("2. Stable : le site absorbe bien. La référence est mesurée sur les 24 h qui suivent le démarrage.").font(.caption)
                 Text("3. Usure : le besoin de la boucle dérive par rapport à cette référence (15 % ou plus), ou la santé passe sous 60 %. C'est le moment de prévoir le changement.").font(.caption)
+                if let g = gauge {
+                    Text(g.wearSites.map { String(format: "Chez toi : usure vers %.1f jours après la pose (appris sur %d sites).", g.lifeH / 24, $0) }
+                        ?? String(format: "Usure attendue vers %.1f jours (valeur provisoire, apprise dès 2 sites passés avec une dérive).", g.lifeH / 24))
+                        .font(.caption).bold()
+                }
                 if let r = gauge?.needRise {
                     Text(String(format: "Dérive actuelle : %@%.0f %% par rapport à la phase stable.", r >= 0 ? "+" : "", r * 100)).font(.caption).bold()
                 }
             } header: { Text("Les 3 phases du site") } footer: {
-                Text("La durée du démarrage est apprise sur tes sites des 30 derniers jours : besoin de la boucle par tranche de 2 h comparé aux heures 16 à 40 du même site. Elle se met à jour à chaque recalcul.")
+                Text("Tout est appris sur tes sites des 30 derniers jours, rétroactivement : démarrage = besoin de la boucle par tranche de 2 h comparé aux heures 16 à 40 du même site ; usure = première période de 12 h où ce besoin dépasse de 15 % la phase stable. Recalculé toutes les 6 h (2 h pendant le démarrage).")
             }
 
             Section {
