@@ -137,6 +137,7 @@ struct IASitePast: Codable {
     let last: Double? // efficacité sur les dernières heures avant le changement
     let minE: Double?
     let hoursToWorn: Double? // heures avant d'atteindre le seuil d'usure
+    var badStart: Bool? = nil // démarrage anormal (mauvais dès la pose)
 }
 
 /// Démarrage habituel d'un site, appris sur les sites précédents
@@ -197,7 +198,7 @@ enum IASiteGauge {
             let manual = IASiteMarkers.dates.last
             let newest = [pump, manual].compactMap { $0 }.max()
             if let l = last, (l.phase != nil && l.wornEff != nil) || l.site == nil { // calcul d'une ancienne version : on refait tout de suite
-                let period: Double = l.phase == "Démarrage" ? 2 * 3600 : 6 * 3600
+                let period: Double = (l.phase == "Démarrage" || l.phase == "Démarrage anormal") ? 2 * 3600 : 6 * 3600
                 if Date().timeIntervalSince(l.computedAt) < period {
                     var sameSite = true
                     if let n = newest {
@@ -292,6 +293,12 @@ enum IASiteGauge {
     static var startupEff: Double {
         get { UserDefaults.standard.object(forKey: "iaplus.site.startupEff") as? Double ?? 90 }
         set { UserDefaults.standard.set(newValue, forKey: "iaplus.site.startupEff") }
+    }
+
+    /// Démarrage anormal : efficacité corrigée (par rapport à un démarrage habituel à la même heure) sous ce %, 2 heures de suite
+    static var startupBadEff: Double {
+        get { UserDefaults.standard.object(forKey: "iaplus.site.startupBadEff") as? Double ?? 75 }
+        set { UserDefaults.standard.set(newValue, forKey: "iaplus.site.startupBadEff") }
     }
 
     /// Durée prévue d'un site (h), 4 jours par défaut
@@ -449,20 +456,42 @@ enum IASiteGauge {
         let refNeed = refFromPast ?? (cur.count >= 3 ? curEarly : nil)
         let refSites = refFromPast != nil ? pastRaw.count : 0
 
+        // Démarrage habituel heure par heure (rétroactif) : efficacité sur 4 h de chaque site passé
+        // rapportée à sa propre phase stable. Sert à distinguer un démarrage normal d'un site mauvais dès la pose.
+        var expByH: [Int: Double] = [:]
+        do {
+            var acc: [Int: [Double]] = [:]
+            for p in pastRaw {
+                for h in 2 ... 16 {
+                    let a = p.start.addingTimeInterval(Double(max(0, h - 4)) * 3600), b = p.start.addingTimeInterval(Double(h) * 3600)
+                    if b < p.end, let n = need(ds, a, b) { acc[h, default: []].append(min(150, p.early / n * 100)) }
+                }
+            }
+            for (h, v) in acc where v.count >= 2 { expByH[h] = med(v) }
+        }
+        func expected(_ h: Int) -> Double { expByH[h] ?? (st.excess.map { 100 / (1 + max(0, $0)) } ?? 85) }
+
         // Démarrage du site en cours : terminé quand l'efficacité sur 4 h revient à la normale (2 heures de suite),
         // au plus tard à une durée maximale (2 fois le démarrage appris, 12 h minimum)
         let maxStartH = max(12, 2 * st.hours)
         var startEndH: Double?
         var startEffNow: Double?
+        var startAdjNow: Double? // efficacité corrigée : 100 % = démarrage aussi bon qu'un démarrage habituel à la même heure
+        var badStartAt: Double?
         if let ref = refNeed {
-            var ok = 0
+            var ok = 0, bad = 0
             var h = 2.0
             while h <= min(ageH, maxStartH) {
                 let a = site.addingTimeInterval(max(0, h - 4) * 3600), b = site.addingTimeInterval(h * 3600)
                 if let n = need(ds, a, b) {
                     let e = ref / n * 100
+                    let adj = min(150, e / expected(Int(h)) * 100)
                     startEffNow = e
+                    startAdjNow = adj
                     ok = e >= startupEff ? ok + 1 : 0
+                    bad = h >= 3 && adj < startupBadEff ? bad + 1 : 0
+                    if bad >= 2, badStartAt == nil { badStartAt = h }
+                    if adj >= startupBadEff, badStartAt != nil, bad == 0 { badStartAt = nil } // redevenu correct
                     if ok >= 2 { startEndH = h; break }
                 }
                 h += 1
@@ -477,9 +506,18 @@ enum IASiteGauge {
             for p in pastRaw {
                 let es = p.pts.map { (t: $0.t, e: ref / $0.need * 100) }
                 let worn = es.first { $0.e <= thr }
-                past.append(IASitePast(start: p.start, hours: p.end.timeIntervalSince(p.start) / 3600,
-                                       early: ref / p.early * 100, last: es.last?.e,
-                                       minE: es.map(\.e).min(), hoursToWorn: worn.map { $0.t.timeIntervalSince(p.start) / 3600 }))
+                var bs = false, bad = 0
+                for h in 3 ... 12 {
+                    let a = p.start.addingTimeInterval(Double(max(0, h - 4)) * 3600), b = p.start.addingTimeInterval(Double(h) * 3600)
+                    guard b < p.end, let n = need(ds, a, b) else { continue }
+                    bad = (ref / n * 100) / expected(h) * 100 < startupBadEff ? bad + 1 : 0
+                    if bad >= 2 { bs = true; break }
+                }
+                var ps = IASitePast(start: p.start, hours: p.end.timeIntervalSince(p.start) / 3600,
+                                    early: ref / p.early * 100, last: es.last?.e,
+                                    minE: es.map(\.e).min(), hoursToWorn: worn.map { $0.t.timeIntervalSince(p.start) / 3600 })
+                ps.badStart = bs
+                past.append(ps)
             }
         }
 
@@ -509,9 +547,19 @@ enum IASiteGauge {
             if let e = startEffNow {
                 lines.append(String(format: "Efficacité du démarrage (4 dernières heures) : %.0f %% de la normale.", e))
             }
-            var r = IASiteGaugeResult(score: 100, site: site, source: source, ageH: ageH, lifeH: nomH, needRise: nil, cvRecent: nil,
-                                      cvDay1: nil, computedAt: now, lines: lines, phase: "Démarrage", startupH: st.hours,
-                                      startupExcess: st.excess, wearSites: nil, remainingH: ageLeft)
+            let badStart = badStartAt != nil
+            var startScore = 100.0
+            if let adj = startAdjNow {
+                lines.append(String(format: "Comparé à un démarrage habituel à la même heure (%.0f %% attendu) : %.0f %%.", expected(Int(min(ageH, 16))), adj))
+                if badStart {
+                    startScore = effHealth(adj)
+                    lines.append(String(format: "Démarrage anormal depuis %.0f h : le site absorbe nettement moins bien qu'un démarrage habituel. Site probablement mauvais dès la pose%@.",
+                                        badStartAt ?? 0, startScore <= 40 ? ", à changer" : ", à surveiller"))
+                }
+            }
+            var r = IASiteGaugeResult(score: Int(startScore.rounded()), site: site, source: source, ageH: ageH, lifeH: nomH, needRise: nil, cvRecent: nil,
+                                      cvDay1: nil, computedAt: now, lines: lines, phase: badStart ? (startScore <= 40 ? "Usé" : "Démarrage anormal") : "Démarrage", startupH: st.hours,
+                                      startupExcess: st.excess, wearSites: nil, remainingH: badStart && startScore <= 40 ? 0 : ageLeft)
             r.wornEff = thr
             r.refSites = refSites
             r.past = past
@@ -643,9 +691,11 @@ struct IASiteGaugeBadge: View {
     var body: some View {
         Button { show = true } label: {
             HStack {
-                Image(systemName: result?.phase == "Démarrage" ? "hourglass" : "bandage.fill")
+                Image(systemName: result?.phase == "Démarrage" ? "hourglass"
+                    : result?.phase == "Démarrage anormal" ? "exclamationmark.triangle.fill" : "bandage.fill")
                     .font(.callout)
-                    .foregroundStyle(result?.phase == "Démarrage" ? Color.blue : IASiteGauge.color(result?.score))
+                    .foregroundStyle(result?.phase == "Démarrage" ? Color.blue
+                        : result?.phase == "Démarrage anormal" ? Color.orange : IASiteGauge.color(result?.score))
                 // Efficacité par rapport à la normale (sinon santé selon l'âge)
                 // Démarrage : sablier + efficacité du démarrage (ou « démarr. »), sur une seule ligne
                 Text(result?.phase == "Démarrage" ? (result?.efficiency.map { "\(Int($0.rounded())) %" } ?? "démarr.")
@@ -727,6 +777,7 @@ struct IASiteView: View {
     @State private var wornEff = IASiteGauge.wornEff
     @State private var nominalH = IASiteGauge.nominalH
     @State private var startupEff = IASiteGauge.startupEff
+    @State private var startupBadEff = IASiteGauge.startupBadEff
     @State private var status = IASiteAlertSettings.lastCheckText
     @State private var checking = false
 
@@ -852,6 +903,8 @@ struct IASiteView: View {
                     .onChange(of: nominalH) { IASiteGauge.nominalH = nominalH }
                 Stepper(String(format: "Fin du démarrage à %.0f %% d'efficacité", startupEff), value: $startupEff, in: 70 ... 100, step: 5)
                     .onChange(of: startupEff) { IASiteGauge.startupEff = startupEff }
+                Stepper(String(format: "Démarrage anormal sous %.0f %%", startupBadEff), value: $startupBadEff, in: 50 ... 95, step: 5)
+                    .onChange(of: startupBadEff) { IASiteGauge.startupBadEff = startupBadEff }
                 Button("Appliquer ces réglages") {
                     Task {
                         refreshing = true
@@ -869,7 +922,8 @@ struct IASiteView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(String(format: "%@ : %@", IAFormat.dayTime.string(from: p.start), IASiteGauge.fmt(p.hours))).font(.caption).bold()
                             Text(String(format: "Début %.0f %%, fin %.0f %%, plus bas %.0f %%%@", p.early ?? 0, p.last ?? 0, p.minE ?? 0,
-                                        p.hoursToWorn.map { " · seuil atteint à " + IASiteGauge.fmt($0) } ?? " · seuil jamais atteint"))
+                                        (p.hoursToWorn.map { " · seuil atteint à " + IASiteGauge.fmt($0) } ?? " · seuil jamais atteint")
+                                            + (p.badStart == true ? " · démarrage anormal" : "")))
                                 .font(.caption)
                         }
                     }
