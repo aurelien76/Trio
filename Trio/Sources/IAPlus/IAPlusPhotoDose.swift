@@ -543,8 +543,10 @@ struct CarbPhotoEstimatorView: View {
     /// Glucides, lipides, protéines en grammes, puis aliments retenus (avec quantités) pour la note du repas
     let onUse: (Decimal, Decimal, Decimal, String) -> Void
     var withFatProtein = true
+    var autoCamera = false // raccourci « Repas photo IA » : appareil photo ouvert d'office
 
     @Environment(\.dismiss) private var dismiss
+    @State private var autoCameraDone = false
     @State private var images: [UIImage] = []
     @State private var hint = ""
     @State private var showCamera = false
@@ -693,7 +695,13 @@ struct CarbPhotoEstimatorView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Fermer") { close() } }
             }
-            .onAppear { ready = CarbAISettings.isReady }
+            .onAppear {
+                ready = CarbAISettings.isReady
+                if autoCamera, !autoCameraDone, images.isEmpty {
+                    autoCameraDone = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { showCamera = true }
+                }
+            }
             .fullScreenCover(isPresented: $showCamera) {
                 CameraCaptureView { img in
                     images.append(img.resizedForCarbAI())

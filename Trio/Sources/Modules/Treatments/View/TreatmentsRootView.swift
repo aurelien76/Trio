@@ -26,6 +26,7 @@ extension Treatments {
         @State private var debounce: DispatchWorkItem?
         @State private var showFatProteinOrderBanner = false
         @State private var showCarbPhotoSheet = false
+        @State private var quickPhoto = false // Trio IA+ : ouvert par le raccourci « Repas photo IA »
 
         /// Check whether the on-screen keyboard is currently up.
         @State private var isKeyboardVisible = false
@@ -596,6 +597,10 @@ extension Treatments {
                     }
                 }
             }
+            .onAppear { if IAQuickPhoto.consume() { quickPhoto = true; showCarbPhotoSheet = true } }
+            .onReceive(Foundation.NotificationCenter.default.publisher(for: .iaQuickPhoto)) { _ in
+                if IAQuickPhoto.consume(), !showCarbPhotoSheet { quickPhoto = true; showCarbPhotoSheet = true }
+            }
             .onDisappear {
                 state.isActive = false
                 state.addButtonPressed = false
@@ -611,7 +616,8 @@ extension Treatments {
                         state.fat = fat
                         state.protein = protein
                     }
-                }, withFatProtein: state.useFPUconversion)
+                }, withFatProtein: state.useFPUconversion, autoCamera: quickPhoto)
+                    .onDisappear { quickPhoto = false }
             }
             .sheet(isPresented: $state.showInfo) {
                 PopupView(state: state)

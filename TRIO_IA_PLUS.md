@@ -82,3 +82,6 @@ Code dans `Trio/Sources/IAPlus/`. Quelques lignes d'accroche dans les écrans ex
 ---
 
 **EN.** Trio IA+ is a personal add-on to Trio 1.1.0. AI meal photos, advisory AI dose suggestion clamped around Trio's own recommendation, settings analysis (suggestions only), infusion site wear in 3 phases learned from past sites with estimated remaining site life, pump and OrangeLink battery tracking including a « Rechargeable 1.5 V » battery type with days-since-charge display, learned thresholds and end-of-charge forecast, PDF report and chart chat. It does not change Trio's algorithm, never controls the pump and never changes settings. Everything the AI gives is a suggestion to help the user choose; the user always decides and doses. Use at your own risk.
+
+### Raccourci « Repas photo IA »
+Action Raccourcis (et Siri : « Trio photo repas ») qui ouvre Trio sur l'appareil photo du repas par IA ; l'analyse se lance après la photo, puis retour à l'écran des glucides et du bolus. À placer sur l'écran verrouillé (commande « Raccourci »), le bouton Action ou le Centre de contrôle. Rien n'est injecté automatiquement : glucides et bolus restent à valider.

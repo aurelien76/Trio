@@ -84,5 +84,15 @@ struct AppShortcuts: AppShortcutsProvider {
             shortTitle: "Open Treatments",
             systemImageName: "plus.circle.fill"
         )
+        // Trio IA+ : repas photo IA
+        AppShortcut(
+            intent: PhotoMealIntent(),
+            phrases: [
+                "Repas photo dans \(.applicationName)",
+                "\(.applicationName) photo repas"
+            ],
+            shortTitle: "Repas photo IA",
+            systemImageName: "camera.fill"
+        )
     }
 }
