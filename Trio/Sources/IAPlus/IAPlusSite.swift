@@ -134,6 +134,9 @@ struct IASiteGaugeResult: Codable {
     var fastSeries: [[Double]]? = nil
     var uam24: Int? = nil // montées sans glucides déclarés sur 24 h
     var diagnosis: String? = nil // Normal, Usure probable, Déclaration repas, Indéterminé
+    var bolusEffRel: Double? = nil // efficacité des bolus de repas vs habitude (%)
+    var bolusEffSeries: [[Double]]? = nil // [heure du repas, % de la baisse attendue]
+    var yoyoWeight: Double? = nil
 }
 
 /// Résumé d'un site précédent (rétroactif)
@@ -439,6 +442,19 @@ enum IASiteGauge {
         return out
     }
 
+    /// Efficacité d'un bolus de repas : après le pic (dans les 3 h), baisse obtenue en 2 h 30
+    /// rapportée à la baisse attendue de l'insuline active au pic (IOB × ISF), en %.
+    /// Même si la dose était trop faible, l'insuline donnée doit faire baisser en proportion, comme d'habitude.
+    static func mealBolusEff(_ ds: IADataset, _ t: Date) -> Double? {
+        let g = ds.glucose(from: t, to: t.addingTimeInterval(3 * 3600))
+        guard g.count >= 20, let pk = g.max(by: { $0.value < $1.value }),
+              pk.date > t.addingTimeInterval(20 * 60), pk.date < t.addingTimeInterval(170 * 60),
+              let iob = ds.iob(near: pk.date), iob >= 0.5, let isf = ds.profile.isf(at: pk.date), isf > 0 else { return nil }
+        let after = ds.glucose(from: pk.date, to: pk.date.addingTimeInterval(150 * 60)).map(\.value)
+        guard after.count >= 20, let mn = after.min() else { return nil }
+        return min(200, max(0, (pk.value - mn) / (iob * isf) * 100))
+    }
+
     /// Montées inexpliquées (UAM) : +40 mg/dL en 2 h sans glucides déclarés (1 h avant jusqu'au pic)
     static func uamEvents(_ ds: IADataset, from a: Date, to b: Date) -> [Date] {
         var out: [Date] = []
@@ -647,10 +663,27 @@ enum IASiteGauge {
         let fast24 = fastPts.filter { $0.t >= from24 }.map(\.e)
         let fastEff = fast24.count >= 3 ? med(fast24) : nil
         let uam = uamEvents(ds, from: from24, to: now)
+        // Efficacité des bolus de repas : habitude apprise sur les sites précédents
+        var pastB: [Double] = []
+        for p in pastRaw {
+            for m in cleanMeals(ds, from: p.start.addingTimeInterval(st.hours * 3600), to: p.end.addingTimeInterval(-4 * 3600)) {
+                if let b = mealBolusEff(ds, m) { pastB.append(b) }
+            }
+        }
+        let bNormal = pastB.count >= 4 ? med(pastB) : nil
+        let bMeals = cleanMeals(ds, from: site.addingTimeInterval(curStartH * 3600), to: now.addingTimeInterval(-4 * 3600))
+        let bSeries: [[Double]] = bMeals.compactMap { m in mealBolusEff(ds, m).map { [m.timeIntervalSince1970, $0] } }
+        let bolusRel: Double? = {
+            guard let n = bNormal, n > 0, bSeries.count >= 2, let c = med(bSeries.suffix(3).map { $0[1] }) else { return nil }
+            return c / n * 100
+        }()
+
         var diag = "Indéterminé"
         if let e = effNow {
             if e >= 95 { diag = "Normal" }
             else if let f = fastEff { diag = f < 90 ? "Usure probable" : f >= 95 ? "Déclaration repas" : "Indéterminé" }
+            // Cas douteux : l'efficacité des bolus tranche
+            if diag == "Indéterminé", let b = bolusRel { diag = b < 80 ? "Usure probable" : b >= 95 ? "Déclaration repas" : diag }
         }
         // Repas mal déclaré : l'usure se juge sur l'efficacité à jeun, pas d'alerte ni de fin anticipée
         let effUsed: Double? = diag == "Déclaration repas" ? fastEff.map { max($0, effNow ?? $0) } : effNow
@@ -694,13 +727,21 @@ enum IASiteGauge {
         let curMeals = cleanMeals(ds, from: site.addingTimeInterval(curStartH * 3600), to: now.addingTimeInterval(-5 * 3600))
         let ySeries: [[Double]] = curMeals.compactMap { m in mealYoyo(ds, m).map { [m.timeIntervalSince1970, $0] } }
         let yNow = ySeries.count >= 2 ? med(ySeries.suffix(3).map { $0[1] }) : nil
-        let yHealth = yNow.map { yoyoHealth($0, normal: yNormal) }
+        // Yoyo modéré par l'efficacité des bolus : si l'insuline fait baisser comme d'habitude,
+        // les rebonds viennent plutôt du repas (dose ou déclaration) que du site
+        let yWeight: Double = bolusRel.map { $0 >= 90 ? 0.3 : $0 >= 75 ? 0.65 : 1 } ?? 1
+        let yHealth = yNow.map { 100 - (100 - yoyoHealth($0, normal: yNormal)) * yWeight }
         if let y = yNow, let yh = yHealth {
             health = min(health, yh)
             lines.append(String(format: "Yoyo après les repas : %.0f mg/dL de rebonds (médiane des 3 derniers repas), normale %.0f%@. Santé yoyo %.0f %%.",
                                 y, yNormal, pastY.count >= 4 ? String(format: " sur %d repas de tes sites précédents", pastY.count) : " (valeur de départ)", yh))
         } else {
             lines.append("Yoyo après les repas : pas encore 2 repas exploitables depuis la fin du démarrage.")
+        }
+        if let b = bolusRel {
+            lines.append(String(format: "Efficacité des bolus de repas : %.0f %% de ton habitude (baisse après le pic par rapport à l'insuline active). Yoyo compté à %.0f %%.", b, yWeight * 100))
+        } else {
+            lines.append("Efficacité des bolus : pas encore assez de repas (ou d'historique) pour comparer, yoyo compté en entier.")
         }
         lines.append(String(format: "Santé globale = la plus basse (efficacité, âge, yoyo) : %.0f %%.", health))
 
@@ -760,6 +801,9 @@ enum IASiteGauge {
         r.fastSeries = fastPts.map { [$0.t.timeIntervalSince1970, $0.e] }
         r.uam24 = uam.count
         r.diagnosis = effNow == nil ? nil : diag
+        r.bolusEffRel = bolusRel
+        r.bolusEffSeries = bNormal.map { n in bSeries.map { [$0[0], $0[1] / n * 100] } } ?? []
+        r.yoyoWeight = yWeight
         r.effHealthNow = effUsed.map { effHealth($0) }
         last = r
         return r
@@ -993,6 +1037,16 @@ struct IASiteView: View {
                                  zones: [(n, .red), (n + 60, .orange), (n + 120, .green)], center: nil,
                                  valueText: gauge?.yoyoNow.map { String(format: "%.0f mg/dL", $0) } ?? "?",
                                  detail: gauge?.yoyoHealthNow.map { String(format: "santé yoyo %.0f %%, normale %.0f mg/dL", $0, n) } ?? "pas encore 2 repas exploitables")
+                }
+                NavigationLink {
+                    IASiteParamDetail(title: "Efficacité des bolus", unit: "%", points: gauge?.bolusEffSeries ?? [], domain: 0 ... 200,
+                                      lines: [("Habitude", 100, .secondary), ("Faible", 75, .red)], projection: nil,
+                                      text: "Pour chaque repas : baisse de la glycémie dans les 2 h 30 après le pic, rapportée à l'insuline active au pic, comparée à tes repas des sites précédents (100 % = comme d'habitude). Même avec une dose trop faible, l'insuline doit freiner puis faire baisser en proportion. Si c'est normal, le yoyo est peu compté (repas mal dosé ou déclaré) ; si c'est faible, il compte en entier et oriente vers l'usure.")
+                } label: {
+                    IASiteCursor(title: "Efficacité des bolus", value: gauge?.bolusEffRel, domain: 50 ... 150,
+                                 zones: [(75, .red), (90, .orange), (150, .green)], center: 100,
+                                 valueText: gauge?.bolusEffRel.map { String(format: "%.0f %%", $0) } ?? "?",
+                                 detail: gauge?.yoyoWeight.map { String(format: "yoyo compté à %.0f %%", $0 * 100) } ?? "pas encore assez de repas")
                 }
                 NavigationLink {
                     IASiteParamDetail(title: "Stabilité glycémique", unit: "%", points: gauge?.cvSeries ?? [], domain: 0 ... 60,

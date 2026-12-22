@@ -1017,6 +1017,7 @@ enum InsulinAIService {
                     if let f = g.fastEff { info["efficacite_a_jeun_pct"] = Int(f.rounded()) }
                     if let u = g.uam24 { info["montees_sans_glucides_declares_24h"] = u }
                     if let d = g.diagnosis { info["diagnostic_site"] = d }
+                    if let b = g.bolusEffRel { info["efficacite_bolus_vs_habitude_pct"] = Int(b.rounded()) }
                     out["site_perfusion"] = info
                 }
             } else {
