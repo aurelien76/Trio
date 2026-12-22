@@ -443,11 +443,32 @@ enum IAMealCalc {
         return IAMacros(c: (it.carbs_g ?? 0) * k, f: (it.fat_g ?? 0) * k, p: (it.protein_g ?? 0) * k)
     }
 
+    /// Paliers des unités : fractions sous 1, puis demi-unités jusqu'à 3, puis unités entières
+    static func nextUnits(_ v: Double, up: Bool) -> Double {
+        let ladder: [Double] = [0, 0.25, 1.0 / 3, 0.5, 2.0 / 3, 0.75, 1, 1.5, 2, 2.5, 3]
+        if up {
+            if let n = ladder.first(where: { $0 > v + 0.001 }) { return n }
+            return (v + 1).rounded(.down)
+        } else {
+            if v > 3.001 { return max(3, (v - 1).rounded(.up)) }
+            return ladder.last(where: { $0 < v - 0.001 }) ?? 0
+        }
+    }
+
+    /// 0,5 → « 1/2 », 1,5 → « 1 1/2 »
+    static func unitsText(_ v: Double) -> String {
+        let whole = Int(v.rounded(.down)), frac = v - Double(whole)
+        let fracs: [(Double, String)] = [(0.25, "1/4"), (1.0 / 3, "1/3"), (0.5, "1/2"), (2.0 / 3, "2/3"), (0.75, "3/4")]
+        if frac < 0.01 { return "\(whole)" }
+        if let f = fracs.first(where: { abs($0.0 - frac) < 0.02 }) { return whole == 0 ? f.1 : "\(whole) \(f.1)" }
+        return String(format: "%.2f", v)
+    }
+
     static func portionText(_ it: CarbAIResult.Item, _ p: IAPortion) -> String {
         switch p.mode {
         case .pct: return p.value >= 100 ? "" : "\(Int(p.value)) %"
         case .grams: return "\(Int(p.value)) g"
-        case .units: return "\(Int(p.value)) \(it.unit_name ?? "unités")"
+        case .units: return "\(unitsText(p.value)) \(it.unit_name ?? "unités")"
         case .pack: return "\(Int(p.value)) % du paquet"
         }
     }
@@ -728,19 +749,31 @@ struct CarbPhotoEstimatorView: View {
                     .font(.callout)
                     .foregroundStyle(needsQuantity(idx) ? .orange : .primary)
                 Spacer()
-                TextField("0", value: Binding(
-                    get: { pt.value },
-                    set: { portions[idx] = IAPortion(mode: pt.mode, value: max(0, $0)) }
-                ), format: .number)
-                    .keyboardType(.decimalPad)
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 70)
-                Text(pt.mode == .units ? (item.unit_name ?? "u.") : pt.mode == .pack ? "%" : "g").foregroundStyle(.secondary)
-                Stepper("", value: Binding(
-                    get: { pt.value },
-                    set: { portions[idx] = IAPortion(mode: pt.mode, value: max(0, $0)) }
-                ), step: pt.mode == .units ? 1 : pt.mode == .pack ? 10 : 10)
-                    .labelsHidden()
+                if pt.mode == .units {
+                    // Unités : 1/4, 1/3, 1/2, 2/3, 3/4 sous 1 au lieu de passer directement à 0
+                    Text(IAMealCalc.unitsText(pt.value)).monospacedDigit().frame(minWidth: 44, alignment: .trailing)
+                    Text(item.unit_name ?? "u.").foregroundStyle(.secondary)
+                    Stepper("", onIncrement: {
+                        portions[idx] = IAPortion(mode: .units, value: IAMealCalc.nextUnits(pt.value, up: true))
+                    }, onDecrement: {
+                        portions[idx] = IAPortion(mode: .units, value: IAMealCalc.nextUnits(pt.value, up: false))
+                    })
+                        .labelsHidden()
+                } else {
+                    TextField("0", value: Binding(
+                        get: { pt.value },
+                        set: { portions[idx] = IAPortion(mode: pt.mode, value: max(0, $0)) }
+                    ), format: .number)
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 70)
+                    Text(pt.mode == .pack ? "%" : "g").foregroundStyle(.secondary)
+                    Stepper("", value: Binding(
+                        get: { pt.value },
+                        set: { portions[idx] = IAPortion(mode: pt.mode, value: max(0, $0)) }
+                    ), step: 10)
+                        .labelsHidden()
+                }
             }
             if pt.mode == .pack {
                 HStack {
