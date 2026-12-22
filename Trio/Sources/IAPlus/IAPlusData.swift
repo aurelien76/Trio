@@ -146,7 +146,9 @@ enum IASiteMarkers {
     }
 
     /// Événements pompe qui signalent un changement de site (amorçage de canule, rembobinage, changement de site)
-    static let pumpTypes: Set<String> = ["Prime", "Rewind", "SiteChange", "Site Change"]
+    /// Seul l'amorçage de canule (prime « fixe », noté SiteChange par Trio) compte comme changement de site.
+    /// Rewind + Prime manuel = changement de réservoir et purge de la tubulure, ce n'est pas un nouveau site.
+    static let pumpTypes: Set<String> = ["SiteChange", "Site Change"]
     private static let key = "iaplus.siteChanges"
     static var dates: [Date] {
         get { (UserDefaults.standard.array(forKey: key) as? [Double] ?? []).map { Date(timeIntervalSince1970: $0) }.sorted() }
