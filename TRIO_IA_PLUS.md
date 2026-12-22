@@ -20,7 +20,8 @@ Trio IA+ ne touche ni au traitement du diabète ni à l'insuline.
 - Bouton appareil photo à côté des glucides, une ou plusieurs photos, aliments entourés sur la photo, estimation glucides, lipides et protéines, pré-saisie facultative.
 - Produits emballés (nombre d'unités, % du paquet ou grammes), photo d'étiquette nutritionnelle, % mangé par aliment.
 - Description en texte, sans photo.
-- Option pour noter les aliments dans la note du repas Trio.
+- Option pour noter les aliments dans la note du repas Trio. Quantités en fractions (1/4, 1/3, 1/2, 2/3, 3/4).
+- Portion modifiable après coup depuis l'historique de Trio (éditeur du repas) : glucides, lipides, protéines et note recalculés.
 
 ### Dose
 - Suggestion IA sous la recommandation Trio, avec explication, facteurs détectés (usure ou démarrage du site, résistance, sport, maladie probable…) et détail du calcul. Choix Trio, IA ou aucune.

@@ -175,6 +175,11 @@ struct CarbEntryEditorView: View {
                     }
                 }.listRowBackground(Color.chart)
 
+                // Trio IA+ : changer la portion d'un repas estimé par IA (recalcule glucides, lipides, protéines)
+                IAMealEditSection(date: carbEntry.date ?? Date(), carbs: $editedCarbs, fat: $editedFat, protein: $editedProtein,
+                                  note: $editedNote, withFatProtein: state.settingsManager.settings.useFPUconversion)
+                    .listRowBackground(Color.chart)
+
                 Section {
                     DatePicker(
                         "Time",

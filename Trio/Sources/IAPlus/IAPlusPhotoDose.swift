@@ -102,7 +102,7 @@ enum CarbAISettings {
 }
 
 struct CarbAIResult: Decodable {
-    struct Item: Decodable {
+    struct Item: Codable {
         let name: String
         let image: Int?
         let box: [Double]? // [x_min, y_min, x_max, y_max] en fraction 0-1 de l'image
@@ -624,6 +624,8 @@ struct CarbPhotoEstimatorView: View {
                         if let n = r.note, !n.isEmpty { Text(n).font(.footnote).foregroundStyle(.secondary) }
                         let t = totals
                         Button(withFatProtein ? "Pré-remplir \(t.text)" : "Pré-remplir \(Int(t.c.rounded())) g de glucides") {
+                            // Garde le détail du repas pour pouvoir changer la portion plus tard depuis l'historique
+                            IAMealLog.add(items: r.items.indices.filter { included.contains($0) }.map { (r.items[$0], portion($0)) })
                             onUse(Decimal(Int(t.c.rounded())), Decimal(Int(t.f.rounded())), Decimal(Int(t.p.rounded())), foodsText)
                             close()
                         }
