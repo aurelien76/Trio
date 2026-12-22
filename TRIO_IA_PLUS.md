@@ -45,6 +45,8 @@ Dans les Réglages, entre Configuration de Trio et Assistance et communauté.
 - Curseur centré sur 100 %, seuil d'usure réglable (80 % par défaut), courbe de l'efficacité du site en cours, tendance en points par jour.
 - **Âge** : durée prévue réglable (4 jours par défaut). Santé selon l'âge 100 % jusqu'aux 3/4, 40 % (usé) à la durée prévue, 0 % à 1,5 fois.
 - **Yoyo après les repas** : pour chaque repas propre (10 g ou plus avec bolus, pas d'autre repas dans les 4 h), somme des rebonds de 25 mg/dL ou plus dans les 5 h au-delà de la montée et descente normales. Comparé à la normale apprise sur les repas des sites précédents. Beaucoup de yoyo = site probablement usé.
+
+- **Usure ou repas mal déclaré** : en plus de l'efficacité globale, une *efficacité à jeun* est mesurée sur des périodes de 4 h sans glucides, sans bolus manuel et sans montée inexpliquée (souvent la nuit). Les montées sans glucides déclarés (UAM) sont comptées sur 24 h. Diagnostic affiché : *Usure probable* (baisse aussi à jeun), *Déclaration repas* (à jeun normal, la baisse vient des repas oubliés ou sous-estimés, pas d'alerte d'usure), *Indéterminé*. Rétroactif, transmis à l'IA du chat et de la dose.
 - **Santé** = la plus basse entre efficacité, âge et yoyo (la stabilité glycémique est affichée à titre indicatif). **Durée restante** = la plus courte entre le temps avant la durée prévue et le temps avant que la tendance d'efficacité atteigne le seuil.
 - Liste des sites précédents : efficacité au début, à la fin, plus basse, heure où le seuil a été atteint, pour comparer.
 - Lien automatique avec l'amorce de canule de la pompe (Medtronic), réinitialisation manuelle possible, alerte facultative une seule fois par site.

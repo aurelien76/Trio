@@ -220,6 +220,9 @@ struct IAChartChatPanel: View {
             let eff = gl.efficiency.map { String(format: "%.0f %% de la normale", $0) } ?? "non mesurée"
             let ph = gl.phase ?? "inconnu"
             t.append("Santé du site actuelle : \(g) %, état \(ph), efficacité \(eff) (démarrage ≈ \(Int(gl.startupH ?? 10)) h avec besoin plus élevé normal).")
+            if let d = gl.diagnosis {
+                t.append("Efficacité à jeun \(gl.fastEff.map { String(format: "%.0f %%", $0) } ?? "non mesurée"), \(gl.uam24 ?? 0) montée(s) sans glucides déclarés sur 24 h, diagnostic site : \(d) (Déclaration repas = repas oubliés ou sous-estimés, pas une usure).")
+            }
         }
         t.append("Réglages : basal " + ds.profile.basal.map { "\(IAFormat.hm($0.minute)) \(String(format: "%.2f", $0.value))" }.joined(separator: ", ")
             + " ; ratios " + ds.profile.cr.map { "\(IAFormat.hm($0.minute)) \(String(format: "%.1f", $0.value))" }.joined(separator: ", ")

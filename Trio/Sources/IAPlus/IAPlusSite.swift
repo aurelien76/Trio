@@ -71,7 +71,9 @@ enum IASiteWatch {
 
         // Usé selon la jauge (efficacité sous le seuil ou durée prévue atteinte), ou ancienne règle du besoin
         let gaugeWorn = IASiteGauge.last.map { g in g.phase == "Usé" && g.site.map { abs($0.timeIntervalSince(site)) < 3600 } == true } ?? false
-        let worn = gaugeWorn || (rise >= Double(IASiteAlertSettings.thresholdPct) && bg12 >= bg1 + 10)
+        // Ancienne règle ignorée quand la jauge attribue la baisse à des repas mal déclarés
+        let mealDecl = IASiteGauge.last?.diagnosis == "Déclaration repas"
+        let worn = gaugeWorn || (!mealDecl && rise >= Double(IASiteAlertSettings.thresholdPct) && bg12 >= bg1 + 10)
         if worn, IASiteAlertSettings.enabled, IASiteAlertSettings.alertedSite != site {
             IASiteAlertSettings.alertedSite = site
             IASiteAlertSettings.lastAlertText = "\(IAFormat.dayTime.string(from: now)) : \(info)"
@@ -127,6 +129,11 @@ struct IASiteGaugeResult: Codable {
     var yoyoNormal: Double? = nil
     var yoyoHealthNow: Double? = nil
     var past: [IASitePast]? = nil
+    // Usure réelle ou repas mal déclaré
+    var fastEff: Double? = nil // efficacité à jeun (nuit, hors repas et montées inexpliquées)
+    var fastSeries: [[Double]]? = nil
+    var uam24: Int? = nil // montées sans glucides déclarés sur 24 h
+    var diagnosis: String? = nil // Normal, Usure probable, Déclaration repas, Indéterminé
 }
 
 /// Résumé d'un site précédent (rétroactif)
@@ -197,7 +204,7 @@ enum IASiteGauge {
             let pump = [await latestPumpSite(), IASiteMarkers.pumpStateSetChange()].compactMap { $0 }.max()
             let manual = IASiteMarkers.dates.last
             let newest = [pump, manual].compactMap { $0 }.max()
-            if let l = last, (l.phase != nil && l.wornEff != nil) || l.site == nil { // calcul d'une ancienne version : on refait tout de suite
+            if let l = last, (l.phase != nil && l.wornEff != nil && (l.uam24 != nil || l.efficiency == nil)) || l.site == nil { // calcul d'une ancienne version : on refait tout de suite
                 let period: Double = (l.phase == "Démarrage" || l.phase == "Démarrage anormal") ? 2 * 3600 : 6 * 3600
                 if Date().timeIntervalSince(l.computedAt) < period {
                     var sameSite = true
@@ -406,6 +413,47 @@ enum IASiteGauge {
         return zip(xs, ys).map { ($0 - mx) * ($1 - my) }.reduce(0, +) / den
     }
 
+    /// Plus forte montée de glycémie sur [a, b] (mg/dL)
+    static func maxRise(_ ds: IADataset, _ a: Date, _ b: Date) -> Double {
+        var mn = Double.infinity, r = 0.0
+        for p in ds.glucose(from: a, to: b) { mn = min(mn, p.value); r = max(r, p.value - mn) }
+        return r
+    }
+
+    /// Besoins « à jeun » : fenêtres de 4 h, toutes les heures, sans glucides (dans les 4 h avant ni pendant),
+    /// sans bolus manuel (3 h avant ni pendant) et sans montée inexpliquée de 40 mg/dL ou plus.
+    /// Un site usé se voit aussi ici ; un repas mal déclaré, non.
+    static func fastNeeds(_ ds: IADataset, from a: Date, to b: Date) -> [(t: Date, need: Double)] {
+        var out: [(t: Date, need: Double)] = []
+        var t = a.addingTimeInterval(4 * 3600)
+        while t <= b {
+            let s0 = t.addingTimeInterval(-4 * 3600)
+            if !ds.carbs(from: s0.addingTimeInterval(-4 * 3600), to: t).contains(where: { $0.carbs >= 1 }),
+               !ds.boluses(from: s0.addingTimeInterval(-3 * 3600), to: t).contains(where: { !$0.smb }),
+               maxRise(ds, s0, t) < 40, let n = need(ds, s0, t)
+            {
+                out.append((t, n))
+            }
+            t = t.addingTimeInterval(3600)
+        }
+        return out
+    }
+
+    /// Montées inexpliquées (UAM) : +40 mg/dL en 2 h sans glucides déclarés (1 h avant jusqu'au pic)
+    static func uamEvents(_ ds: IADataset, from a: Date, to b: Date) -> [Date] {
+        var out: [Date] = []
+        var lastEv = Date.distantPast
+        for p in ds.glucose(from: a, to: b) where p.date.timeIntervalSince(lastEv) > 3 * 3600 {
+            let w = ds.glucose(from: p.date.addingTimeInterval(-2 * 3600), to: p.date)
+            guard let mn = w.min(by: { $0.value < $1.value }), p.value - mn.value >= 40 else { continue }
+            if !ds.carbs(from: mn.date.addingTimeInterval(-3600), to: p.date).contains(where: { $0.carbs >= 5 }) {
+                out.append(mn.date)
+                lastEv = p.date
+            }
+        }
+        return out
+    }
+
     /// Santé liée à l'âge : 100 % jusqu'aux 3/4 de la durée prévue, 40 % (usé) à la durée prévue, 0 % à 1,5 fois
     static func ageHealth(_ ageH: Double) -> Double {
         let n = nominalH
@@ -455,6 +503,15 @@ enum IASiteGauge {
         let refFromPast = pastRaw.count >= 2 ? med(pastRaw.map(\.early)) : nil
         let refNeed = refFromPast ?? (cur.count >= 3 ? curEarly : nil)
         let refSites = refFromPast != nil ? pastRaw.count : 0
+        // Besoin normal à jeun : sites précédents (36 h après le démarrage), sinon début du site en cours
+        let pastFast: [Double] = pastRaw.compactMap { p in
+            let v = fastNeeds(ds, from: p.start.addingTimeInterval(st.hours * 3600), to: min(p.end, p.start.addingTimeInterval((st.hours + 36) * 3600))).map(\.need)
+            return v.count >= 3 ? med(v) : nil
+        }
+        let refFast: Double? = pastFast.count >= 2 ? med(pastFast) : {
+            let v = fastNeeds(ds, from: site.addingTimeInterval(st.hours * 3600), to: min(now, site.addingTimeInterval((st.hours + 36) * 3600))).map(\.need)
+            return v.count >= 3 ? med(v) : nil
+        }()
 
         // Démarrage habituel heure par heure (rétroactif) : efficacité sur 4 h de chaque site passé
         // rapportée à sa propre phase stable. Sert à distinguer un démarrage normal d'un site mauvais dès la pose.
@@ -583,13 +640,43 @@ enum IASiteGauge {
         var etaEff: Double?
         if let e = effNow, let sl, sl < -0.2, e > thr { etaEff = (e - thr) / -sl }
 
-        var health = ageH100
+        // Usure réelle ou repas mal déclaré : efficacité à jeun sur 24 h et montées inexpliquées
+        let from24 = max(site.addingTimeInterval(curStartH * 3600), now.addingTimeInterval(-24 * 3600))
+        let fastCur = fastNeeds(ds, from: site.addingTimeInterval(curStartH * 3600), to: now)
+        let fastPts: [(t: Date, e: Double)] = refFast.map { ref in fastCur.map { (t: $0.t, e: min(200, ref / $0.need * 100)) } } ?? []
+        let fast24 = fastPts.filter { $0.t >= from24 }.map(\.e)
+        let fastEff = fast24.count >= 3 ? med(fast24) : nil
+        let uam = uamEvents(ds, from: from24, to: now)
+        var diag = "Indéterminé"
         if let e = effNow {
+            if e >= 95 { diag = "Normal" }
+            else if let f = fastEff { diag = f < 90 ? "Usure probable" : f >= 95 ? "Déclaration repas" : "Indéterminé" }
+        }
+        // Repas mal déclaré : l'usure se juge sur l'efficacité à jeun, pas d'alerte ni de fin anticipée
+        let effUsed: Double? = diag == "Déclaration repas" ? fastEff.map { max($0, effNow ?? $0) } : effNow
+        if diag == "Déclaration repas" { etaEff = nil }
+
+        var health = ageH100
+        if let e = effUsed {
             let eh = effHealth(e)
             health = min(eh, ageH100)
             lines.append(String(format: "Efficacité : %.0f %% de la normale (12 dernières heures). Usé à partir de %.0f %%.", e, thr))
             if let sl {
                 lines.append(String(format: "Tendance sur 24 h : %@%.1f point par heure (%@%.0f par jour).", sl >= 0 ? "+" : "", sl, sl >= 0 ? "+" : "", sl * 24))
+            }
+            if let f = fastEff {
+                lines.append(String(format: "Efficacité à jeun (nuit et hors repas, 24 h) : %.0f %% de la normale.", f))
+            } else {
+                lines.append("Efficacité à jeun : pas assez de périodes sans repas sur 24 h pour la mesurer.")
+            }
+            if !uam.isEmpty {
+                lines.append(String(format: "%d montée%@ sans glucides déclarés sur 24 h (repas oublié ou sous-estimé ?).", uam.count, uam.count > 1 ? "s" : ""))
+            }
+            switch diag {
+            case "Usure probable": lines.append("Diagnostic : usure probable, l'efficacité baisse aussi à jeun.")
+            case "Déclaration repas": lines.append("Diagnostic : plutôt une déclaration des repas. À jeun le site est normal, la baisse ne vient que des repas ou des montées non déclarées. Pas compté comme usure.")
+            case "Indéterminé": lines.append("Diagnostic : baisse d'efficacité, cause indéterminée (à jeun pas assez net ou pas assez de données).")
+            default: break
             }
             lines.append(String(format: "Santé efficacité %.0f %%, âge %.0f %% (durée prévue %@).", eh, ageH100, fmt(nomH)))
         } else {
@@ -624,7 +711,7 @@ enum IASiteGauge {
             why = "l'efficacité baisse vers le seuil d'usure"
         }
         let yoyoWorn = (yHealth ?? 100) <= 40
-        let worn = (effNow.map { $0 <= thr } ?? false) || ageH >= nomH || yoyoWorn
+        let worn = (effUsed.map { $0 <= thr } ?? false) || ageH >= nomH || yoyoWorn
         if worn {
             lines.append(ageH >= nomH ? "Durée prévue atteinte : site à changer."
                 : yoyoWorn ? "Trop de yoyo après les repas : site probablement usé, à changer."
@@ -669,6 +756,11 @@ enum IASiteGauge {
         r.yoyoNormal = yNormal
         r.yoyoHealthNow = yHealth
         r.past = past
+        r.fastEff = fastEff
+        r.fastSeries = fastPts.map { [$0.t.timeIntervalSince1970, $0.e] }
+        r.uam24 = uam.count
+        r.diagnosis = effNow == nil ? nil : diag
+        r.effHealthNow = effUsed.map { effHealth($0) }
         last = r
         return r
     }
@@ -784,6 +876,17 @@ struct IASiteView: View {
     @State private var gauge = IASiteGauge.last
     @State private var refreshing = false
 
+    private func diagText() -> String {
+        let u = gauge?.uam24.map { $0 > 0 ? " · \($0) montée\($0 > 1 ? "s" : "") non déclarée\($0 > 1 ? "s" : "") sur 24 h" : "" } ?? ""
+        switch gauge?.diagnosis {
+        case "Usure probable": return "usure probable" + u
+        case "Déclaration repas": return "plutôt repas mal déclarés, pas d'usure" + u
+        case "Indéterminé": return "cause indéterminée" + u
+        case "Normal": return "site normal" + u
+        default: return "après le démarrage"
+        }
+    }
+
     private func remainingText() -> String {
         guard let g = gauge, let r0 = g.remainingH else { return "" }
         let rem = max(0, r0 - Date().timeIntervalSince(g.computedAt) / 3600)
@@ -867,6 +970,17 @@ struct IASiteView: View {
                                  zones: [(thr, .red), (thr + (100 - thr) / 2, .orange), (215 - thr, .green)], center: 100,
                                  valueText: gauge?.efficiency.map { String(format: gauge?.phase == "Démarrage" ? "démarrage %.0f %%" : "%.0f %%", $0) } ?? (gauge?.phase == "Démarrage" ? "démarrage" : "?"),
                                  detail: gauge?.trendPerH.map { String(format: "tendance %@%.0f pts/jour", $0 >= 0 ? "+" : "", $0 * 24) } ?? "normale au centre")
+                }
+                NavigationLink {
+                    IASiteParamDetail(title: "Efficacité à jeun", unit: "%", points: gauge?.fastSeries ?? [], domain: 50 ... 150,
+                                      lines: [("Normale", 100, .secondary), ("Usé", gauge?.wornEff ?? IASiteGauge.wornEff, .red)], projection: nil,
+                                      text: "Même calcul que l'efficacité, mais seulement sur des périodes de 4 h sans glucides, sans bolus manuel et sans montée inexpliquée (souvent la nuit). Un site usé baisse aussi ici. Si elle reste normale alors que l'efficacité globale baisse, la cause est plutôt des repas oubliés ou sous-estimés : pas d'alerte d'usure dans ce cas.")
+                } label: {
+                    let thr = gauge?.wornEff ?? IASiteGauge.wornEff
+                    IASiteCursor(title: "Efficacité à jeun", value: gauge?.fastEff, domain: (thr - 15) ... (215 - thr),
+                                 zones: [(thr, .red), (thr + (100 - thr) / 2, .orange), (215 - thr, .green)], center: 100,
+                                 valueText: gauge?.fastEff.map { String(format: "%.0f %%", $0) } ?? "?",
+                                 detail: diagText())
                 }
                 NavigationLink {
                     let n = gauge?.yoyoNormal ?? 20

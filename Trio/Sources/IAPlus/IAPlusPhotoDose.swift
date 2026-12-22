@@ -1014,6 +1014,9 @@ enum InsulinAIService {
                     if let r = g.needRise { info["derive_besoin_vs_phase_stable_pct"] = Int((r * 100).rounded()) }
                     if let e = g.efficiency { info["efficacite_site_vs_normale_pct"] = Int(e.rounded()) }
                     if let t = g.trendPerH { info["tendance_efficacite_points_par_jour"] = Int((t * 24).rounded()) }
+                    if let f = g.fastEff { info["efficacite_a_jeun_pct"] = Int(f.rounded()) }
+                    if let u = g.uam24 { info["montees_sans_glucides_declares_24h"] = u }
+                    if let d = g.diagnosis { info["diagnostic_site"] = d }
                     out["site_perfusion"] = info
                 }
             } else {
