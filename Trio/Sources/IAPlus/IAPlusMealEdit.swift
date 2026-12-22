@@ -31,10 +31,18 @@ enum IAMealLog {
         all = all + [IAMealLogEntry(at: Date(), lines: items.map { .init(item: $0.0, mode: $0.1.mode.rawValue, value: $0.1.value) })]
     }
 
-    /// Repas IA le plus proche de l'heure de l'entrée de glucides (pré-remplissage fait au plus 2 h avant ou 30 min après)
-    static func match(_ date: Date) -> IAMealLogEntry? {
-        all.filter { $0.at.timeIntervalSince(date) < 30 * 60 && date.timeIntervalSince($0.at) < 2 * 3600 }
-            .min { abs($0.at.timeIntervalSince(date)) < abs($1.at.timeIntervalSince(date)) }
+    /// Repas IA correspondant à l'entrée de glucides : même total de glucides (± 2 g) dans les 12 h autour,
+    /// sinon le plus proche dans les 4 h (l'heure du repas peut avoir été avancée ou reculée)
+    static func match(_ date: Date, carbs: Double? = nil) -> IAMealLogEntry? {
+        let near = all.filter { abs($0.at.timeIntervalSince(date)) < 12 * 3600 }
+        func dist(_ e: IAMealLogEntry) -> Double { abs(e.at.timeIntervalSince(date)) }
+        if let c = carbs, c > 0,
+           let m = near.filter({ abs(total($0) - c) <= 2 }).min(by: { dist($0) < dist($1) }) { return m }
+        return near.filter { dist($0) < 4 * 3600 }.min { dist($0) < dist($1) }
+    }
+
+    static func total(_ e: IAMealLogEntry) -> Double {
+        e.lines.reduce(0.0) { $0 + IAMealCalc.macros($1.item, IAPortion(mode: IAPortionMode(rawValue: $1.mode) ?? .pct, value: $1.value)).c }
     }
 
     static func update(_ e: IAMealLogEntry) {
@@ -52,6 +60,16 @@ struct IAMealEditSection: View {
     @Binding var note: String
     let withFatProtein: Bool
     @State private var entry: IAMealLogEntry?
+
+    init(date: Date, carbs: Binding<Decimal>, fat: Binding<Decimal>, protein: Binding<Decimal>, note: Binding<String>, withFatProtein: Bool, storedCarbs: Double = 0) {
+        self.date = date
+        _carbs = carbs
+        _fat = fat
+        _protein = protein
+        _note = note
+        self.withFatProtein = withFatProtein
+        _entry = State(initialValue: IAMealLog.match(date, carbs: storedCarbs > 0 ? storedCarbs : NSDecimalNumber(decimal: carbs.wrappedValue).doubleValue))
+    }
     @State private var ratio: Double = 1
     @State private var base: (c: Decimal, f: Decimal, p: Decimal)?
 
@@ -100,7 +118,7 @@ struct IAMealEditSection: View {
             }
         }
         .onAppear {
-            entry = IAMealLog.match(date)
+            if entry == nil { entry = IAMealLog.match(date, carbs: NSDecimalNumber(decimal: carbs).doubleValue) }
         }
     }
 
