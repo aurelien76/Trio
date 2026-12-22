@@ -52,6 +52,8 @@ struct IAMealEditSection: View {
     @Binding var note: String
     let withFatProtein: Bool
     @State private var entry: IAMealLogEntry?
+    @State private var ratio: Double = 1
+    @State private var base: (c: Decimal, f: Decimal, p: Decimal)?
 
     var body: some View {
         Group {
@@ -83,8 +85,45 @@ struct IAMealEditSection: View {
                     Text("Change la quantité mangée : glucides\(withFatProtein ? ", lipides et protéines" : "") et note sont mis à jour ci-dessus. Appuie ensuite sur le bouton d'enregistrement de Trio.")
                 }
             }
+            if entry == nil, carbs > 0 || fat > 0 || protein > 0 {
+                // Repas sans détail IA (saisi avant cette version ou à la main) : quantité relative à la saisie d'origine
+                Section {
+                    HStack {
+                        Text("Quantité mangée").font(.subheadline)
+                        Spacer()
+                        Text("× \(IAMealCalc.unitsText(ratio))").font(.callout).bold().monospacedDigit()
+                        Stepper("", onIncrement: { scale(up: true) }, onDecrement: { scale(up: false) }).labelsHidden()
+                    }
+                } header: { Text("Ajuster la quantité") } footer: {
+                    Text("× 2 = deux fois la quantité saisie au départ (par exemple 1/2 → 1). Glucides\(withFatProtein ? ", lipides et protéines" : "") recalculés ci-dessus, puis enregistre.")
+                }
+            }
         }
-        .onAppear { entry = IAMealLog.match(date) }
+        .onAppear {
+            entry = IAMealLog.match(date)
+        }
+    }
+
+    private func scale(up: Bool) {
+        if base == nil { base = (carbs, fat, protein) }
+        guard let b = base else { return }
+        var r = IAMealCalc.nextUnits(ratio, up: up)
+        if r <= 0 { r = 0.25 }
+        ratio = r
+        func m(_ v: Decimal) -> Decimal { Decimal(Int((NSDecimalNumber(decimal: v).doubleValue * r).rounded())) }
+        carbs = m(b.c)
+        if withFatProtein { fat = m(b.f); protein = m(b.p) }
+        // Corrige aussi la quantité écrite dans la note (ex. « 0 unité » ou « 1/2 unité »)
+        if let rg = note.range(of: #"\d+( \d/\d)?|\d/\d"#, options: .regularExpression), r != 1 {
+            let old = note[rg]
+            let parts = old.split(separator: " ")
+            var v = 0.0
+            for x in parts {
+                let f = x.split(separator: "/")
+                v += f.count == 2 ? (Double(f[0]) ?? 0) / max(1, Double(f[1]) ?? 1) : (Double(x) ?? 0)
+            }
+            if v > 0 { note = String(note.replacingCharacters(in: rg, with: IAMealCalc.unitsText(v * r)).prefix(25)) }
+        }
     }
 
     private func label(_ it: CarbAIResult.Item, _ p: IAPortion) -> String {
