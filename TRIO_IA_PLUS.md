@@ -43,12 +43,12 @@ Dans les Réglages, entre Configuration de Trio et Assistance et communauté.
 - Démarrage non compté comme de l'usure. Il se termine quand l'efficacité sur 4 h revient à 90 % de la normale (réglable) deux heures de suite, au plus tard après 2 fois le démarrage appris (12 h minimum).
 - **Site mauvais dès la pose** : pendant le démarrage, l'efficacité est comparée heure par heure à un démarrage habituel (appris sur les sites précédents). Sous 75 % (réglable) deux heures de suite, « Démarrage anormal », la santé baisse et peut passer à « à changer ». Les sites précédents concernés sont marqués dans la liste.
 - Curseur centré sur 100 %, seuil d'usure réglable (80 % par défaut), courbe de l'efficacité du site en cours, tendance en points par jour.
-- **Âge** : durée prévue réglable (4 jours par défaut). Santé selon l'âge 100 % jusqu'aux 3/4, 40 % (usé) à la durée prévue, 0 % à 1,5 fois.
+- **Âge** : indicatif seulement, n'entre pas dans la note. Jauge vert / orange autour de la cible (4 j par défaut, ±½ j) / rouge, et « posé depuis X j » sur l'accueil, mis à jour en continu.
 - **Yoyo après les repas** : pour chaque repas propre (10 g ou plus avec bolus, pas d'autre repas dans les 4 h), somme des rebonds de 25 mg/dL ou plus dans les 5 h au-delà de la montée et descente normales. Comparé à la normale apprise sur les repas des sites précédents. Beaucoup de yoyo = site probablement usé.
 
 - **Usure ou repas mal déclaré** : en plus de l'efficacité globale, une *efficacité à jeun* est mesurée sur des périodes de 4 h sans glucides, sans bolus manuel et sans montée inexpliquée (souvent la nuit). Les montées sans glucides déclarés (UAM) sont comptées sur 24 h. Diagnostic affiché : *Usure probable* (baisse aussi à jeun), *Déclaration repas* (à jeun normal, la baisse vient des repas oubliés ou sous-estimés, pas d'alerte d'usure), *Indéterminé*. Rétroactif, transmis à l'IA du chat et de la dose.
 - **Efficacité des bolus** : pour chaque repas, baisse après le pic rapportée à l'insuline active (IOB × ISF), comparée à l'habitude des sites précédents. Même sous-dosée, l'insuline doit freiner puis faire baisser en proportion. Si c'est normal, le yoyo est peu compté (30 %) ; vers 75–90 %, à 65 % ; en dessous, en entier. Sert aussi à trancher le diagnostic quand l'efficacité à jeun est douteuse.
-- **Santé** = la plus basse entre efficacité, âge et yoyo (la stabilité glycémique est affichée à titre indicatif). **Durée restante** = la plus courte entre le temps avant la durée prévue et le temps avant que la tendance d'efficacité atteigne le seuil.
+- **Santé** = la plus basse entre l'efficacité (pondérée selon le diagnostic usure / repas mal déclaré) et le yoyo ; la stabilité glycémique est indicative. **Fin estimée** (jour, heure, reste) affichée en tête de fiche : projection de la note jusqu'à 40 % selon la tendance d'efficacité, sinon durée habituelle des sites précédents. Détail du calcul repliable.
 - Liste des sites précédents : efficacité au début, à la fin, plus basse, heure où le seuil a été atteint, pour comparer.
 - Lien automatique avec l'amorce de canule de la pompe (Medtronic), réinitialisation manuelle possible, alerte facultative une seule fois par site.
 
@@ -63,7 +63,7 @@ Dans les Réglages, entre Configuration de Trio et Assistance et communauté.
   - Fin de charge estimée (date, heure, jours restants) selon la durée habituelle.
   - Rappels toutes les X heures jusqu'au soir, et les jours suivants tant que la recharge n'est pas notée.
   - Alerte de baisse inhabituelle si le niveau passe sous le plateau de la charge en cours.
-- Même suivi en jours possible pour l'OrangeLink, dont la recharge est détectée toute seule.
+- L'OrangeLink suit le type de pile de la pompe : avec « Rechargeable 1,5 V », jours depuis la recharge au lieu du %, mêmes couleurs, détection de recharge, seuils appris et rappels. Badges OrangeLink et site visibles même pendant une perte de signal de la pompe.
 
 ### Écran d'accueil
 - Bouton « IA » sur la courbe. Petit chat en bas, courbe toujours visible, zone à entourer au doigt pour demander la cause d'une hausse ou d'une baisse.
@@ -86,4 +86,3 @@ Code dans `Trio/Sources/IAPlus/`. Quelques lignes d'accroche dans les écrans ex
 ### Raccourci « Repas photo IA »
 Action Raccourcis (et Siri : « Trio photo repas ») qui ouvre Trio sur l'appareil photo du repas par IA ; l'analyse se lance après la photo, puis retour à l'écran des glucides et du bolus. À placer sur l'écran verrouillé (commande « Raccourci »), le bouton Action ou le Centre de contrôle. Rien n'est injecté automatiquement : glucides et bolus restent à valider.
 
-- **Âge du site** : seulement affiché (« posé depuis X j », mis à jour en continu), il n'entre plus dans la note. La santé du site = la plus basse entre l'efficacité réelle et le yoyo ; la fin estimée ne vient que de la baisse d'efficacité.
