@@ -1084,17 +1084,22 @@ struct IASiteView: View {
                     IASiteCursor(title: "Yoyo après les repas", value: gauge?.yoyoNow.map { max(0, 2 * (n + 40) - $0) }, domain: (n - 40) ... (n + 120),
                                  zones: [(n, .red), (n + 60, .orange), (n + 120, .green)], center: nil,
                                  valueText: gauge?.yoyoNow.map { String(format: "%.0f mg/dL", $0) } ?? "?",
-                                 detail: gauge?.yoyoHealthNow.map { String(format: "santé yoyo %.0f %%, normale %.0f mg/dL", $0, n) } ?? "pas encore 2 repas exploitables")
+                                 detail: gauge?.yoyoHealthNow.map { h in
+                                     let w = gauge?.yoyoWeight ?? 1
+                                     return String(format: "santé yoyo %.0f %%, normale %.0f mg/dL", h, n)
+                                         + (w < 1 ? String(format: " · compté à %.0f %% (bolus efficaces)", w * 100) : "")
+                                 } ?? "pas encore 2 repas exploitables")
                 }
                 NavigationLink {
-                    IASiteParamDetail(title: "Efficacité des bolus", unit: "%", points: gauge?.bolusEffSeries ?? [], domain: 0 ... 200,
+                    IASiteParamDetail(title: "Efficacité des bolus", unit: "%", points: gauge?.bolusEffSeries ?? [], domain: 0 ... 250,
                                       lines: [("Habitude", 100, .secondary), ("Faible", 75, .red)], projection: nil,
-                                      text: "Pour chaque repas : baisse de la glycémie dans les 2 h 30 après le pic, rapportée à l'insuline active au pic, comparée à tes repas des sites précédents (100 % = comme d'habitude). Même avec une dose trop faible, l'insuline doit freiner puis faire baisser en proportion. Si c'est normal, le yoyo est peu compté (repas mal dosé ou déclaré) ; si c'est faible, il compte en entier et oriente vers l'usure.")
+                                      text: "Pour chaque repas : baisse de la glycémie dans les 2 h 30 après le pic, rapportée à l'insuline active au pic, comparée à tes repas des sites précédents (100 % = comme d'habitude). Une mesure seule varie beaucoup d'un repas à l'autre (gras, activité, glucides mal estimés) : la valeur retenue est la médiane des 3 derniers repas. Faible = le site absorbe mal ; normale = une baisse d'efficacité vient plutôt des repas.",
+                                      current: gauge?.bolusEffRel.map { String(format: "%.0f %% (médiane des 3 derniers repas)", $0) }, perEvent: true)
                 } label: {
                     IASiteCursor(title: "Efficacité des bolus", value: gauge?.bolusEffRel, domain: 50 ... 150,
                                  zones: [(75, .red), (90, .orange), (150, .green)], center: 100,
                                  valueText: gauge?.bolusEffRel.map { String(format: "%.0f %%", $0) } ?? "?",
-                                 detail: gauge?.yoyoWeight.map { String(format: "yoyo compté à %.0f %%", $0 * 100) } ?? "pas encore assez de repas")
+                                 detail: gauge?.bolusEffRel != nil ? "médiane des 3 derniers repas" : "pas encore assez de repas")
                 }
                 NavigationLink {
                     IASiteParamDetail(title: "Stabilité glycémique", unit: "%", points: gauge?.cvSeries ?? [], domain: 0 ... 60,
@@ -1113,7 +1118,7 @@ struct IASiteView: View {
             }
 
             Section {
-                Stepper(String(format: "Usé sous %.0f %% d'efficacité", wornEff), value: $wornEff, in: 50 ... 95, step: 5)
+                Stepper(String(format: "Usé quand l'efficacité passe sous %.0f %% de la normale", wornEff), value: $wornEff, in: 50 ... 95, step: 5)
                     .onChange(of: wornEff) { IASiteGauge.wornEff = wornEff }
                 Stepper(String(format: "Fin du démarrage à %.0f %% d'efficacité", startupEff), value: $startupEff, in: 70 ... 100, step: 5)
                     .onChange(of: startupEff) { IASiteGauge.startupEff = startupEff }
@@ -1381,10 +1386,22 @@ struct IASiteParamDetail: View {
     let lines: [(String, Double, Color)]
     let projection: [[Double]]?
     let text: String
+    var current: String? = nil // valeur retenue si ce n'est pas le dernier point (ex. médiane des derniers repas)
+    var perEvent = false // une mesure par repas : liste des valeurs, pas de tendance
 
     var body: some View {
         List {
-            Section {
+            if perEvent {
+                Section {
+                    if let c = current { HStack { Text("Valeur retenue"); Spacer(); Text(c).bold() } }
+                    ForEach(Array(points.reversed().enumerated()), id: \.offset) { _, p in
+                        HStack { Text("Repas du " + IAFormat.dayTime.string(from: Date(timeIntervalSince1970: p[0]))); Spacer()
+                            Text(String(format: "%.0f %@", p[1], unit)).foregroundStyle(.secondary) }
+                    }
+                    if points.isEmpty { Text("Pas encore de repas exploitable.").foregroundStyle(.secondary) }
+                }
+            }
+            if !perEvent { Section {
                 if let f = points.first {
                     HStack { Text("Départ"); Spacer()
                         Text(String(format: "%.0f %@ le %@", f[1], unit, IAFormat.dayTime.string(from: Date(timeIntervalSince1970: f[0]))))
@@ -1403,13 +1420,15 @@ struct IASiteParamDetail: View {
                 if points.isEmpty {
                     Text("Pas encore de données pour ce paramètre.").foregroundStyle(.secondary)
                 }
-            }
+            } }
             if points.count >= 2 {
                 Section {
                     Chart {
                         ForEach(Array(points.enumerated()), id: \.offset) { _, p in
-                            LineMark(x: .value("Heure", Date(timeIntervalSince1970: p[0])), y: .value(title, p[1]), series: .value("s", "mesure"))
-                                .foregroundStyle(.green)
+                            if !perEvent {
+                                LineMark(x: .value("Heure", Date(timeIntervalSince1970: p[0])), y: .value(title, p[1]), series: .value("s", "mesure"))
+                                    .foregroundStyle(.green)
+                            }
                             PointMark(x: .value("Heure", Date(timeIntervalSince1970: p[0])), y: .value(title, p[1]))
                                 .symbolSize(12).foregroundStyle(.green)
                         }
