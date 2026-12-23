@@ -310,6 +310,7 @@ struct IARileyBatteryBadge: View {
     @State private var seen = IARileyBattery.lastSeen
     @State private var days: Double?
     @State private var timerAge: Double?
+    @State private var timerOn = false
 
     private var present: Bool {
         let recent = [p?.date, seen].compactMap { $0 }.max()
@@ -324,11 +325,16 @@ struct IARileyBatteryBadge: View {
                         .font(.caption)
                         .foregroundStyle(timerAge.map { IABatteryTimer.color(.riley, IABatteryTimer.level(.riley, ageDays: $0)) }
                             ?? p.map { $0.percent > 30 ? Color.green : $0.percent > 15 ? Color.orange : Color.red } ?? Color.secondary)
-                    Text(p.map { "\(Int($0.percent)) %" } ?? "… %")
-                        .font(.callout).fontWeight(.bold).fontDesign(.rounded)
-                    if let timerAge {
-                        Text(String(format: "%.1f j", timerAge))
-                            .font(.caption).bold()
+                    // Pile rechargeable 1,5 V : pas de %, seulement le nombre de jours depuis la recharge (comme la pompe)
+                    if !timerOn {
+                        Text(p.map { "\(Int($0.percent)) %" } ?? "… %")
+                            .font(.callout).fontWeight(.bold).fontDesign(.rounded)
+                    }
+                    if timerOn, timerAge == nil {
+                        Text("? j").font(.callout).fontWeight(.bold).fontDesign(.rounded).foregroundStyle(.secondary)
+                    } else if let timerAge {
+                        Text(timerAge < 1 ? String(format: "%.0f h", timerAge * 24) : String(format: "%.1f j", timerAge))
+                            .font(timerOn ? .callout : .caption).fontWeight(.bold).fontDesign(.rounded)
                             .foregroundStyle(IABatteryTimer.color(.riley, IABatteryTimer.level(.riley, ageDays: timerAge)))
                     } else if let days {
                         Text(days >= 1 ? String(format: "%.0f j", days) : String(format: "%.0f h", days * 24))
@@ -355,7 +361,8 @@ struct IARileyBatteryBadge: View {
     private func estimate() async {
         let r = await IABattery.load(.riley)
         days = r.eta10.map { max(0, $0.timeIntervalSinceNow / 86400) }
-        if IABatteryTimer.isOn(.riley), let c = await IABatteryTimer.chargeDate(.riley) {
+        timerOn = IABatteryTimer.isOn(.riley)
+        if timerOn, let c = await IABatteryTimer.chargeDate(.riley) {
             timerAge = Date().timeIntervalSince(c) / 86400
         } else {
             timerAge = nil
