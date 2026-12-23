@@ -33,7 +33,7 @@ enum IABatteryTimer {
     /// Suivi en jours actif (pile rechargeable régulée) : choisi dans la fiche de la pile,
     /// ou type « Rechargeable 1,5 V » choisi dans les réglages de la pompe Medtronic
     static func isOn(_ k: IABatteryKind) -> Bool {
-        UserDefaults.standard.bool(forKey: key(k, "timer")) || (k == .pump && pumpTypeIsRechargeable)
+        UserDefaults.standard.bool(forKey: key(k, "timer")) || pumpTypeIsRechargeable // même pile dans la pompe et l'OrangeLink
     }
 
     private static var chemCache: (at: Date, value: Bool)?
