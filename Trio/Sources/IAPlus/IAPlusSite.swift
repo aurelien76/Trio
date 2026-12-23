@@ -137,6 +137,7 @@ struct IASiteGaugeResult: Codable {
     var bolusEffRel: Double? = nil // efficacité des bolus de repas vs habitude (%)
     var bolusEffSeries: [[Double]]? = nil // [heure du repas, % de la baisse attendue]
     var yoyoWeight: Double? = nil
+    var v: Int? = nil // version du calcul : un résultat d'une version antérieure est refait tout de suite
 }
 
 /// Résumé d'un site précédent (rétroactif)
@@ -207,7 +208,7 @@ enum IASiteGauge {
             let pump = [await latestPumpSite(), IASiteMarkers.pumpStateSetChange()].compactMap { $0 }.max()
             let manual = IASiteMarkers.dates.last
             let newest = [pump, manual].compactMap { $0 }.max()
-            if let l = last, (l.phase != nil && l.wornEff != nil && (l.uam24 != nil || l.efficiency == nil)) || l.site == nil { // calcul d'une ancienne version : on refait tout de suite
+            if let l = last, l.v == IASiteGauge.calcVersion || l.site == nil { // calcul d'une ancienne version : on refait tout de suite
                 let period: Double = (l.phase == "Démarrage" || l.phase == "Démarrage anormal") ? 2 * 3600 : 6 * 3600
                 if Date().timeIntervalSince(l.computedAt) < period {
                     var sameSite = true
@@ -486,6 +487,8 @@ enum IASiteGauge {
         return max(0, 40 - 40 * (thr - e) / 20)
     }
 
+    static let calcVersion = 3
+
     @discardableResult static func refresh() async -> IASiteGaugeResult {
         running = true
         defer { running = false }
@@ -639,6 +642,7 @@ enum IASiteGauge {
             r.ageHealthNow = ageH100
             r.efficiency = startEffNow
             r.healthSeries = [[site.timeIntervalSince1970, 100], [now.timeIntervalSince1970, 100]]
+            r.v = calcVersion
             last = r
             return r
         }
@@ -814,6 +818,7 @@ enum IASiteGauge {
         r.bolusEffSeries = bNormal.map { n in bSeries.map { [$0[0], $0[1] / n * 100] } } ?? []
         r.yoyoWeight = yWeight
         r.effHealthNow = effH
+        r.v = calcVersion
         last = r
         return r
     }
