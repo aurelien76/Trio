@@ -1004,11 +1004,13 @@ struct IASiteView: View {
                                  valueText: gauge?.score.map { "\($0) %" } ?? "?",
                                  detail: remainingText(), big: true)
                 }
-                HStack {
-                    Text("Posé depuis")
-                    Spacer()
-                    Text(gauge?.site.map { IASiteGauge.fmt(Date().timeIntervalSince($0) / 3600) } ?? "?").bold().monospacedDigit()
-                }
+                // Âge : indicatif seulement, n'entre pas dans la note. Cible 4 j, orange 1/2 j avant et après.
+                let nD = IASiteGauge.nominalH / 24
+                let ageD = gauge?.site.map { Date().timeIntervalSince($0) / 86400 }
+                IASiteCursor(title: "Âge (indicatif)", value: ageD.map { min($0, nD * 1.5) }, domain: 0 ... (nD * 1.5),
+                             zones: [(nD - 0.5, .green), (nD + 0.5, .orange), (nD * 1.5, .red)], center: nD,
+                             valueText: ageD.map { String(format: "%.1f j", $0) } ?? "?",
+                             detail: String(format: "cible %.0f j, ne compte pas dans la note", nD))
                 NavigationLink {
                     IASiteParamDetail(title: "Efficacité vs normale", unit: "%", points: gauge?.series ?? [], domain: 50 ... 150,
                                       lines: [("Normale", 100, .secondary), ("Usé", gauge?.wornEff ?? IASiteGauge.wornEff, .red)], projection: nil,
