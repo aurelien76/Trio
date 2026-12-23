@@ -937,6 +937,7 @@ struct IASiteView: View {
     @State private var pct = IASiteAlertSettings.thresholdPct
     @State private var wornEff = IASiteGauge.wornEff
     @State private var nominalH = IASiteGauge.nominalH
+    @State private var recalcTask: Task<Void, Never>?
     @State private var startupEff = IASiteGauge.startupEff
     @State private var startupBadEff = IASiteGauge.startupBadEff
     @State private var status = IASiteAlertSettings.lastCheckText
@@ -944,6 +945,18 @@ struct IASiteView: View {
 
     @State private var gauge = IASiteGauge.last
     @State private var refreshing = false
+
+    /// Recalcul automatique 1 s après le dernier changement de réglage (le seuil change la note et la fin estimée)
+    private func recalcSoon() {
+        recalcTask?.cancel()
+        recalcTask = Task {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            refreshing = true
+            gauge = await IASiteGauge.refresh()
+            refreshing = false
+        }
+    }
 
     private func diagText() -> String {
         let u = gauge?.uam24.map { $0 > 0 ? " · \($0) montée\($0 > 1 ? "s" : "") non déclarée\($0 > 1 ? "s" : "") sur 24 h" : "" } ?? ""
@@ -1119,17 +1132,16 @@ struct IASiteView: View {
 
             Section {
                 Stepper(String(format: "Usé quand l'efficacité passe sous %.0f %% de la normale", wornEff), value: $wornEff, in: 50 ... 95, step: 5)
-                    .onChange(of: wornEff) { IASiteGauge.wornEff = wornEff }
+                    .onChange(of: wornEff) { IASiteGauge.wornEff = wornEff; recalcSoon() }
                 Stepper(String(format: "Fin du démarrage à %.0f %% d'efficacité", startupEff), value: $startupEff, in: 70 ... 100, step: 5)
-                    .onChange(of: startupEff) { IASiteGauge.startupEff = startupEff }
+                    .onChange(of: startupEff) { IASiteGauge.startupEff = startupEff; recalcSoon() }
                 Stepper(String(format: "Démarrage anormal sous %.0f %%", startupBadEff), value: $startupBadEff, in: 50 ... 95, step: 5)
-                    .onChange(of: startupBadEff) { IASiteGauge.startupBadEff = startupBadEff }
-                Button("Appliquer ces réglages") {
-                    Task {
-                        refreshing = true
-                        gauge = await IASiteGauge.refresh()
-                        refreshing = false
-                    }
+                    .onChange(of: startupBadEff) { IASiteGauge.startupBadEff = startupBadEff; recalcSoon() }
+                HStack {
+                    Text(refreshing ? "Recalcul en cours…" : "Note, fin estimée et sites précédents recalculés à chaque changement")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    if refreshing { ProgressView() }
                 }
             } header: { Text("Réglages") } footer: {
                 Text("Efficacité : le besoin compte toute l'insuline qui a agi (basal, temporaires, SMB, bolus, moins la variation d'IOB), moins celle des repas (glucides ÷ ratio), plus celle qui aurait manqué pour revenir à la glycémie de départ (écart ÷ sensibilité), rapporté au basal programmé. La normale est apprise rétroactivement sur tes sites des 30 derniers jours.")
