@@ -487,6 +487,9 @@ enum IASiteGauge {
     }
 
     static let calcVersion = 5
+    static let endFmt: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "fr_FR"); f.dateFormat = "EEEE d MMM 'à' HH'h'mm"; return f
+    }()
 
     @discardableResult static func refresh() async -> IASiteGaugeResult {
         running = true
@@ -980,6 +983,29 @@ struct IASiteView: View {
                         if let g = gauge { Text("Calculé le \(IAFormat.dayTime.string(from: g.computedAt))").font(.caption2).foregroundStyle(.secondary) }
                     }
                 }
+                // Fin estimée bien visible : jour, heure et durée restante (quand l'efficacité baisse)
+                if let g = gauge, g.site != nil {
+                    let posed = g.site.map { IASiteGauge.fmt(Date().timeIntervalSince($0) / 3600) } ?? "?"
+                    if g.phase == "Usé" {
+                        Label("Site à changer (posé depuis \(posed))", systemImage: "exclamationmark.circle.fill")
+                            .font(.subheadline).bold().foregroundStyle(.red)
+                    } else if let r0 = g.remainingH, g.phase != "Démarrage" {
+                        let rem = max(0, r0 - Date().timeIntervalSince(g.computedAt) / 3600)
+                        let end = Date().addingTimeInterval(rem * 3600)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label("Fin estimée : \(IASiteGauge.endFmt.string(from: end))", systemImage: "calendar.badge.clock")
+                                .font(.subheadline).bold()
+                            Text("Reste environ \(IASiteGauge.fmt(rem)) · posé depuis \(posed)").font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label("Pas de fin estimée", systemImage: "calendar")
+                                .font(.subheadline).bold()
+                            Text(g.phase == "Démarrage" ? "Démarrage en cours · posé depuis \(posed)"
+                                : "L'efficacité ne baisse pas pour l'instant · posé depuis \(posed)").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 ForEach(gauge?.lines ?? [], id: \.self) { Text($0).font(.caption) }
                 Button {
                     Task {
@@ -989,7 +1015,7 @@ struct IASiteView: View {
                     }
                 } label: { HStack { Text("Recalculer maintenant"); Spacer(); if refreshing { ProgressView() } } }
             } header: { Text("Santé du site") } footer: {
-                Text("Santé = la plus basse entre l'efficacité réelle du site et son âge. Recalcul automatique 4 fois par jour, et dès qu'un amorçage de canule est fait depuis la pompe (même information que « Âge de la canule » dans les réglages de la pompe).")
+                Text("Santé = la plus basse entre l'efficacité réelle du site et le yoyo après les repas (l'âge est seulement indicatif). Recalcul automatique 4 fois par jour, et dès qu'un amorçage de canule est fait depuis la pompe (même information que « Âge de la canule » dans les réglages de la pompe).")
             }
 
             // Jauge globale puis détail par paramètre ; un appui ouvre le graphique dans le temps

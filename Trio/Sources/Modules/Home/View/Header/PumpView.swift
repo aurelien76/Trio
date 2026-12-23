@@ -33,10 +33,15 @@ struct PumpView: View {
 
     var body: some View {
         if let pumpStatusHighlightMessage = pumpStatusHighlightMessage { // display message instead pump info
-            VStack(alignment: .center) {
-                Text(pumpStatusHighlightMessage).font(.footnote).fontWeight(.bold)
-                    .multilineTextAlignment(.center).frame(maxWidth: /*@START_MENU_TOKEN@*/ .infinity/*@END_MENU_TOKEN@*/)
-            }.frame(width: 100)
+            VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .center) {
+                    Text(pumpStatusHighlightMessage).font(.footnote).fontWeight(.bold)
+                        .multilineTextAlignment(.center).frame(maxWidth: /*@START_MENU_TOKEN@*/ .infinity/*@END_MENU_TOKEN@*/)
+                }.frame(width: 100)
+                // Trio IA+ : OrangeLink et site restent visibles même sans signal de la pompe
+                IARileyBatteryBadge()
+                IASiteGaugeBadge()
+            }
         } else {
             VStack(alignment: .leading, spacing: 20) {
                 if reservoir == nil && battery.isEmpty {
