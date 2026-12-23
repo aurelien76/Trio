@@ -483,10 +483,10 @@ enum IASiteGauge {
         let thr = wornEff
         if e >= 100 { return 100 }
         if e >= thr { return 40 + 60 * (e - thr) / (100 - thr) }
-        return max(0, 40 - 40 * (thr - e) / 20)
+        return max(0, 40 - 40 * (thr - e) / 30) // 0 % à 30 points sous le seuil
     }
 
-    static let calcVersion = 5
+    static let calcVersion = 6
     static let endFmt: DateFormatter = {
         let f = DateFormatter(); f.locale = Locale(identifier: "fr_FR"); f.dateFormat = "EEEE d MMM 'à' HH'h'mm"; return f
     }()
@@ -696,12 +696,13 @@ enum IASiteGauge {
         }
         // Santé liée à l'efficacité. L'efficacité affichée reste toujours la mesure réelle (accueil et fiche identiques).
         // Repas mal déclaré : jugé sur l'efficacité à jeun si mesurée, sinon baisse comptée à moitié ; pas de fin anticipée.
-        var effH: Double? = effNow.map { effHealth($0) }
-        if diag == "Déclaration repas", let e = effNow {
-            if diagBy == "jeun", let f = fastEff { effH = effHealth(max(f, e)) }
-            else { effH = 100 - (100 - effHealth(e)) * 0.5 }
-            etaEff = nil
+        // Même règle pour la note actuelle et pour la projection de la fin
+        let hOf: (Double) -> Double = { e in
+            guard diag == "Déclaration repas" else { return effHealth(e) }
+            if diagBy == "jeun", let f = fastEff { return effHealth(max(f, e)) }
+            return 100 - (100 - effHealth(e)) * 0.3
         }
+        let effH: Double? = effNow.map { hOf($0) }
 
         // L'âge n'entre pas dans la note : seulement l'efficacité réelle (et le yoyo)
         var health = 100.0
@@ -761,17 +762,28 @@ enum IASiteGauge {
         }
         lines.append(String(format: "Santé globale = la plus basse (efficacité, yoyo) : %.0f %%. L'âge est seulement affiché.", health))
 
-        let remaining: Double? = etaEff
+        // Fin estimée : la note descend-elle vers 40 % (usé) au rythme de la tendance d'efficacité ?
+        var remaining: Double?
+        var endWhy = ""
+        if let e = effNow, let sl, sl < -0.2, health > 40 {
+            let rate = hOf(e) - hOf(e + sl) // points de note perdus par heure
+            if rate > 0.05 { remaining = min(240, (health - 40) / rate); endWhy = "selon la baisse d'efficacité actuelle" }
+        }
+        if remaining == nil, health > 40 {
+            let reached = past.compactMap(\.hoursToWorn)
+            if reached.count >= 2, let m = med(reached), m > ageH { remaining = m - ageH; endWhy = "selon la durée de tes sites précédents" }
+        }
+        _ = etaEff
         let yoyoWorn = (yHealth ?? 100) <= 40
         let worn = (effH.map { $0 <= 40 } ?? false) || yoyoWorn
         if worn {
             lines.append(yoyoWorn ? "Trop de yoyo après les repas : site probablement usé, à changer."
                 : "Efficacité sous le seuil : site à changer.")
         } else if let rem = remaining {
-            lines.append(String(format: "L'efficacité baisse : seuil d'usure atteint dans environ %@ (vers le %@).", fmt(rem),
-                                IAFormat.dayTime.string(from: now.addingTimeInterval(rem * 3600))))
+            lines.append(String(format: "Fin estimée dans environ %@ (vers le %@), %@.", fmt(rem),
+                                IAFormat.dayTime.string(from: now.addingTimeInterval(rem * 3600)), endWhy))
         } else {
-            lines.append("Pas de baisse d'efficacité en cours : pas de fin estimée.")
+            lines.append("Pas de fin estimée : la note ne baisse pas et pas assez de sites précédents.")
         }
         if !past.isEmpty {
             let reached = past.compactMap(\.hoursToWorn)
@@ -1002,11 +1014,14 @@ struct IASiteView: View {
                             Label("Pas de fin estimée", systemImage: "calendar")
                                 .font(.subheadline).bold()
                             Text(g.phase == "Démarrage" ? "Démarrage en cours · posé depuis \(posed)"
-                                : "L'efficacité ne baisse pas pour l'instant · posé depuis \(posed)").font(.caption).foregroundStyle(.secondary)
+                                : "Note stable pour l'instant · posé depuis \(posed)").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
-                ForEach(gauge?.lines ?? [], id: \.self) { Text($0).font(.caption) }
+                DisclosureGroup("Détail du calcul") {
+                    ForEach(gauge?.lines ?? [], id: \.self) { Text($0).font(.caption) }
+                }
+                .font(.subheadline)
                 Button {
                     Task {
                         refreshing = true
