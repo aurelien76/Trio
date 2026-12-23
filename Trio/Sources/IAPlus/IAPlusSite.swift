@@ -486,7 +486,7 @@ enum IASiteGauge {
         return max(0, 40 - 40 * (thr - e) / 20)
     }
 
-    static let calcVersion = 4
+    static let calcVersion = 5
 
     @discardableResult static func refresh() async -> IASiteGaugeResult {
         running = true
@@ -614,7 +614,6 @@ enum IASiteGauge {
                 : String(format: "Référence provisoire = début de phase stable de ce site (%.0f %% du basal programmé), en attendant 2 sites précédents complets.", ref * 100))
         }
         let ageH100 = ageHealth(ageH)
-        let ageLeft = max(0, nomH - ageH)
 
         // Phase 1 : démarrage, un besoin plus élevé est normal
         if inStartup {
@@ -634,7 +633,7 @@ enum IASiteGauge {
             }
             var r = IASiteGaugeResult(score: Int(startScore.rounded()), site: site, source: source, ageH: ageH, lifeH: nomH, needRise: nil, cvRecent: nil,
                                       cvDay1: nil, computedAt: now, lines: lines, phase: badStart ? (startScore <= 40 ? "Usé" : "Démarrage anormal") : "Démarrage", startupH: st.hours,
-                                      startupExcess: st.excess, wearSites: nil, remainingH: badStart && startScore <= 40 ? 0 : ageLeft)
+                                      startupExcess: st.excess, wearSites: nil, remainingH: badStart && startScore <= 40 ? 0 : nil)
             r.wornEff = thr
             r.refSites = refSites
             r.past = past
@@ -701,9 +700,10 @@ enum IASiteGauge {
             etaEff = nil
         }
 
-        var health = ageH100
+        // L'âge n'entre pas dans la note : seulement l'efficacité réelle (et le yoyo)
+        var health = 100.0
         if let e = effNow, let eh = effH {
-            health = min(eh, ageH100)
+            health = eh
             lines.append(String(format: "Efficacité : %.0f %% de la normale (12 dernières heures). Usé à partir de %.0f %%.", e, thr))
             if let sl {
                 lines.append(String(format: "Tendance sur 24 h : %@%.1f point par heure (%@%.0f par jour).", sl >= 0 ? "+" : "", sl, sl >= 0 ? "+" : "", sl * 24))
@@ -724,10 +724,10 @@ enum IASiteGauge {
             case ("Indéterminé", _): lines.append("Diagnostic : baisse d'efficacité, cause indéterminée. Comptée en entier par prudence.")
             default: break
             }
-            lines.append(String(format: "Santé efficacité %.0f %%, âge %.0f %% (durée prévue %@).", eh, ageH100, fmt(nomH)))
+            lines.append(String(format: "Santé efficacité %.0f %%.", eh))
         } else {
             lines.append("Efficacité : pas encore assez de données après le démarrage (12 h nécessaires).")
-            lines.append(String(format: "Santé selon l'âge seulement : %.0f %% (durée prévue %@).", ageH100, fmt(nomH)))
+            lines.append("Santé : 100 % en attendant une mesure d'efficacité.")
         }
         // Yoyo après les repas : normale = médiane des repas en phase stable des sites précédents
         var pastY: [Double] = []
@@ -756,23 +756,19 @@ enum IASiteGauge {
         } else {
             lines.append("Efficacité des bolus : pas encore assez de repas (ou d'historique) pour comparer, yoyo compté en entier.")
         }
-        lines.append(String(format: "Santé globale = la plus basse (efficacité, âge, yoyo) : %.0f %%.", health))
+        lines.append(String(format: "Santé globale = la plus basse (efficacité, yoyo) : %.0f %%. L'âge est seulement affiché.", health))
 
-        var remaining = ageLeft
-        var why = "durée prévue du site"
-        if let eta = etaEff, eta < remaining {
-            remaining = eta
-            why = "l'efficacité baisse vers le seuil d'usure"
-        }
+        let remaining: Double? = etaEff
         let yoyoWorn = (yHealth ?? 100) <= 40
-        let worn = (effH.map { $0 <= 40 } ?? false) || ageH >= nomH || yoyoWorn
+        let worn = (effH.map { $0 <= 40 } ?? false) || yoyoWorn
         if worn {
-            lines.append(ageH >= nomH ? "Durée prévue atteinte : site à changer."
-                : yoyoWorn ? "Trop de yoyo après les repas : site probablement usé, à changer."
+            lines.append(yoyoWorn ? "Trop de yoyo après les repas : site probablement usé, à changer."
                 : "Efficacité sous le seuil : site à changer.")
+        } else if let rem = remaining {
+            lines.append(String(format: "L'efficacité baisse : seuil d'usure atteint dans environ %@ (vers le %@).", fmt(rem),
+                                IAFormat.dayTime.string(from: now.addingTimeInterval(rem * 3600))))
         } else {
-            lines.append(String(format: "Reste environ %@ (fin vers le %@), limité par %@.", fmt(remaining),
-                                IAFormat.dayTime.string(from: now.addingTimeInterval(remaining * 3600)), why))
+            lines.append("Pas de baisse d'efficacité en cours : pas de fin estimée.")
         }
         if !past.isEmpty {
             let reached = past.compactMap(\.hoursToWorn)
@@ -783,7 +779,7 @@ enum IASiteGauge {
         // Séries pour les graphiques : santé globale, variabilité glycémique (indicative, non comptée)
         var hSeries: [[Double]] = [[site.timeIntervalSince1970, 100]]
         for p in effPts {
-            hSeries.append([p.t.timeIntervalSince1970, min(effHealth(p.e), ageHealth(p.t.timeIntervalSince(site) / 3600))])
+            hSeries.append([p.t.timeIntervalSince1970, effHealth(p.e)])
         }
         hSeries.append([now.timeIntervalSince1970, health])
         let cvS: [[Double]] = curS.compactMap { p in cv(ds, p.t.addingTimeInterval(-12 * 3600), p.t).map { [p.t.timeIntervalSince1970, $0] } }
@@ -853,11 +849,12 @@ struct IASiteGaugeBadge: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .fixedSize()
-                if let r0 = result?.remainingH, let at = result?.computedAt, result?.site != nil, result?.phase != "Démarrage" {
-                    let rem = max(0, r0 - Date().timeIntervalSince(at) / 3600)
-                    Text(rem <= 0 ? "à changer" : IASiteGauge.fmt(rem))
+                // Posé depuis X j (se met à jour seul) ; « à changer » si usé
+                if let site = result?.site {
+                    let worn = result?.phase == "Usé"
+                    Text(worn ? "à changer" : IASiteGauge.fmt(Date().timeIntervalSince(site) / 3600))
                         .font(.caption).bold()
-                        .foregroundStyle(rem <= 0 ? Color.red : Color.secondary)
+                        .foregroundStyle(worn ? Color.red : Color.secondary)
                 }
             }
         }
@@ -1007,15 +1004,10 @@ struct IASiteView: View {
                                  valueText: gauge?.score.map { "\($0) %" } ?? "?",
                                  detail: remainingText(), big: true)
                 }
-                NavigationLink {
-                    IASiteParamDetail(title: "Âge du site", unit: "%", points: ageCurve(), domain: 0 ... 100,
-                                      lines: [("Durée prévue", 30, .red)], projection: nil,
-                                      text: String(format: "Descend dès la pose : 100 %% au départ, environ 30 %% à la durée prévue (%@), 0 %% à 1,5 fois. Courbe jusqu'à 1,5 fois la durée prévue.", IASiteGauge.fmt(IASiteGauge.nominalH)))
-                } label: {
-                    IASiteCursor(title: "Âge", value: gauge?.ageHealthNow, domain: 0 ... 100,
-                                 zones: [(40, .red), (70, .orange), (100, .green)], center: nil,
-                                 valueText: gauge?.ageHealthNow.map { String(format: "%.0f %%", $0) } ?? "?",
-                                 detail: gauge.map { String(format: "%@ sur %@ prévus", IASiteGauge.fmt($0.ageH), IASiteGauge.fmt(IASiteGauge.nominalH)) } ?? "")
+                HStack {
+                    Text("Posé depuis")
+                    Spacer()
+                    Text(gauge?.site.map { IASiteGauge.fmt(Date().timeIntervalSince($0) / 3600) } ?? "?").bold().monospacedDigit()
                 }
                 NavigationLink {
                     IASiteParamDetail(title: "Efficacité vs normale", unit: "%", points: gauge?.series ?? [], domain: 50 ... 150,
@@ -1074,14 +1066,12 @@ struct IASiteView: View {
                                  detail: gauge?.normalCV.map { String(format: "normale %.0f %%", $0) } ?? "")
                 }
             } header: { Text("Jauges") } footer: {
-                Text("Touche une jauge pour voir son évolution depuis la pose. Santé globale = la plus basse entre efficacité, âge et yoyo après les repas. La stabilité est seulement indicative.")
+                Text("Touche une jauge pour voir son évolution depuis la pose. Santé globale = la plus basse entre efficacité et yoyo après les repas. L'âge est seulement affiché. La stabilité est seulement indicative.")
             }
 
             Section {
                 Stepper(String(format: "Usé sous %.0f %% d'efficacité", wornEff), value: $wornEff, in: 50 ... 95, step: 5)
                     .onChange(of: wornEff) { IASiteGauge.wornEff = wornEff }
-                Stepper(String(format: "Durée prévue du site : %@", IASiteGauge.fmt(nominalH)), value: $nominalH, in: 24 ... 240, step: 12)
-                    .onChange(of: nominalH) { IASiteGauge.nominalH = nominalH }
                 Stepper(String(format: "Fin du démarrage à %.0f %% d'efficacité", startupEff), value: $startupEff, in: 70 ... 100, step: 5)
                     .onChange(of: startupEff) { IASiteGauge.startupEff = startupEff }
                 Stepper(String(format: "Démarrage anormal sous %.0f %%", startupBadEff), value: $startupBadEff, in: 50 ... 95, step: 5)
