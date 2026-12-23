@@ -471,12 +471,11 @@ enum IASiteGauge {
         return out
     }
 
-    /// Santé liée à l'âge : 100 % jusqu'aux 3/4 de la durée prévue, 40 % (usé) à la durée prévue, 0 % à 1,5 fois
+    /// Santé liée à l'âge : descend dès la pose, 100 % au départ, environ 30 % à la durée prévue, 0 % à 1,5 fois
     static func ageHealth(_ ageH: Double) -> Double {
         let n = nominalH
-        if ageH <= 0.75 * n { return 100 }
-        if ageH <= n { return 100 - 60 * (ageH - 0.75 * n) / (0.25 * n) }
-        return max(0, 40 - 40 * (ageH - n) / (0.5 * n))
+        if ageH <= n { return 100 - 70 * max(0, ageH) / n }
+        return max(0, 30 - 30 * (ageH - n) / (0.5 * n))
     }
 
     /// Santé liée à l'efficacité : 100 % à l'efficacité normale ou mieux, 40 % (usé) au seuil, 0 % 20 points sous le seuil
@@ -487,7 +486,7 @@ enum IASiteGauge {
         return max(0, 40 - 40 * (thr - e) / 20)
     }
 
-    static let calcVersion = 3
+    static let calcVersion = 4
 
     @discardableResult static func refresh() async -> IASiteGaugeResult {
         running = true
@@ -1010,8 +1009,8 @@ struct IASiteView: View {
                 }
                 NavigationLink {
                     IASiteParamDetail(title: "Âge du site", unit: "%", points: ageCurve(), domain: 0 ... 100,
-                                      lines: [("Usé", 40, .red)], projection: nil,
-                                      text: String(format: "100 %% jusqu'aux 3/4 de la durée prévue (%@), 40 %% (usé) à la durée prévue, 0 %% à 1,5 fois. Courbe jusqu'à 1,5 fois la durée prévue.", IASiteGauge.fmt(IASiteGauge.nominalH)))
+                                      lines: [("Durée prévue", 30, .red)], projection: nil,
+                                      text: String(format: "Descend dès la pose : 100 %% au départ, environ 30 %% à la durée prévue (%@), 0 %% à 1,5 fois. Courbe jusqu'à 1,5 fois la durée prévue.", IASiteGauge.fmt(IASiteGauge.nominalH)))
                 } label: {
                     IASiteCursor(title: "Âge", value: gauge?.ageHealthNow, domain: 0 ... 100,
                                  zones: [(40, .red), (70, .orange), (100, .green)], center: nil,
