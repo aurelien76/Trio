@@ -849,7 +849,7 @@ struct IASiteGaugeBadge: View {
                 // Efficacité par rapport à la normale (sinon santé selon l'âge)
                 // Démarrage : sablier + efficacité du démarrage (ou « démarr. »), sur une seule ligne
                 Text(result?.phase == "Démarrage" ? (result?.efficiency.map { "\(Int($0.rounded())) %" } ?? "démarr.")
-                    : (result?.efficiency.map { "\(Int($0.rounded())) %" } ?? result?.score.map { "\($0) %" } ?? "Site ?"))
+                    : (result?.score.map { "\($0) %" } ?? "Site ?")) // même chiffre que « Santé du site » dans la fiche
                     .font(.callout).fontWeight(.bold).fontDesign(.rounded)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
