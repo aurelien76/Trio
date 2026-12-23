@@ -382,7 +382,7 @@ enum IASiteGauge {
 
     /// Repas exploitables : au moins 10 g de glucides avec un bolus dans la demi-heure, sans autre repas dans les 4 h
     static func cleanMeals(_ ds: IADataset, from a: Date, to b: Date) -> [Date] {
-        let meals = ds.carbs(from: a.addingTimeInterval(-4 * 3600), to: b.addingTimeInterval(4 * 3600)).filter { $0.carbs >= 10 }
+        let meals = ds.carbs(from: a.addingTimeInterval(-4 * 3600), to: b.addingTimeInterval(4 * 3600)).filter { $0.carbs >= 10 && !$0.isFPU }
         return meals.filter { m in
             m.date >= a && m.date <= b
                 && !ds.boluses(from: m.date.addingTimeInterval(-1800), to: m.date.addingTimeInterval(1800)).filter { !$0.smb }.isEmpty
@@ -431,7 +431,7 @@ enum IASiteGauge {
         var t = a.addingTimeInterval(4 * 3600)
         while t <= b {
             let s0 = t.addingTimeInterval(-4 * 3600)
-            if !ds.carbs(from: s0.addingTimeInterval(-4 * 3600), to: t).contains(where: { $0.carbs >= 1 }),
+            if !ds.carbs(from: s0.addingTimeInterval(-4 * 3600), to: t).contains(where: { $0.carbs >= 1 && !$0.isFPU }),
                !ds.boluses(from: s0.addingTimeInterval(-3 * 3600), to: t).contains(where: { !$0.smb }),
                maxRise(ds, s0, t) < 40, let n = need(ds, s0, t)
             {
@@ -679,19 +679,27 @@ enum IASiteGauge {
         }()
 
         var diag = "Indéterminé"
+        var diagBy = "" // à jeun ou bolus
         if let e = effNow {
             if e >= 95 { diag = "Normal" }
-            else if let f = fastEff { diag = f < 90 ? "Usure probable" : f >= 95 ? "Déclaration repas" : "Indéterminé" }
-            // Cas douteux : l'efficacité des bolus tranche
-            if diag == "Indéterminé", let b = bolusRel { diag = b < 80 ? "Usure probable" : b >= 95 ? "Déclaration repas" : diag }
+            else if let f = fastEff { diag = f < 90 ? "Usure probable" : f >= 95 ? "Déclaration repas" : "Indéterminé"; diagBy = "jeun" }
+            // Sans mesure à jeun nette, l'efficacité des bolus tranche, sauf baisse trop forte pour être écartée
+            if diag == "Indéterminé", let b = bolusRel {
+                if b < 80 { diag = "Usure probable"; diagBy = "bolus" }
+                else if b >= 95, e >= thr - 20 { diag = "Déclaration repas"; diagBy = "bolus" }
+            }
         }
-        // Repas mal déclaré : l'usure se juge sur l'efficacité à jeun, pas d'alerte ni de fin anticipée
-        let effUsed: Double? = diag == "Déclaration repas" ? fastEff.map { max($0, effNow ?? $0) } : effNow
-        if diag == "Déclaration repas" { etaEff = nil }
+        // Santé liée à l'efficacité. L'efficacité affichée reste toujours la mesure réelle (accueil et fiche identiques).
+        // Repas mal déclaré : jugé sur l'efficacité à jeun si mesurée, sinon baisse comptée à moitié ; pas de fin anticipée.
+        var effH: Double? = effNow.map { effHealth($0) }
+        if diag == "Déclaration repas", let e = effNow {
+            if diagBy == "jeun", let f = fastEff { effH = effHealth(max(f, e)) }
+            else { effH = 100 - (100 - effHealth(e)) * 0.5 }
+            etaEff = nil
+        }
 
         var health = ageH100
-        if let e = effUsed {
-            let eh = effHealth(e)
+        if let e = effNow, let eh = effH {
             health = min(eh, ageH100)
             lines.append(String(format: "Efficacité : %.0f %% de la normale (12 dernières heures). Usé à partir de %.0f %%.", e, thr))
             if let sl {
@@ -700,15 +708,17 @@ enum IASiteGauge {
             if let f = fastEff {
                 lines.append(String(format: "Efficacité à jeun (nuit et hors repas, 24 h) : %.0f %% de la normale.", f))
             } else {
-                lines.append("Efficacité à jeun : pas assez de périodes sans repas sur 24 h pour la mesurer.")
+                lines.append("Efficacité à jeun : pas assez de périodes de 4 h sans repas ni bolus sur 24 h pour la mesurer.")
             }
             if !uam.isEmpty {
                 lines.append(String(format: "%d montée%@ sans glucides déclarés sur 24 h (repas oublié ou sous-estimé ?).", uam.count, uam.count > 1 ? "s" : ""))
             }
-            switch diag {
-            case "Usure probable": lines.append("Diagnostic : usure probable, l'efficacité baisse aussi à jeun.")
-            case "Déclaration repas": lines.append("Diagnostic : plutôt une déclaration des repas. À jeun le site est normal, la baisse ne vient que des repas ou des montées non déclarées. Pas compté comme usure.")
-            case "Indéterminé": lines.append("Diagnostic : baisse d'efficacité, cause indéterminée (à jeun pas assez net ou pas assez de données).")
+            switch (diag, diagBy) {
+            case ("Usure probable", "jeun"): lines.append("Diagnostic : usure probable, l'efficacité baisse aussi à jeun.")
+            case ("Usure probable", _): lines.append("Diagnostic : usure probable, les bolus de repas font moins baisser que d'habitude.")
+            case ("Déclaration repas", "jeun"): lines.append("Diagnostic : plutôt une déclaration des repas. À jeun le site est normal, la baisse vient des repas ou des montées non déclarées. Pas compté comme usure.")
+            case ("Déclaration repas", _): lines.append("Diagnostic : plutôt une déclaration des repas. Les bolus agissent normalement, mais à jeun n'a pas pu être mesuré : baisse comptée à moitié.")
+            case ("Indéterminé", _): lines.append("Diagnostic : baisse d'efficacité, cause indéterminée. Comptée en entier par prudence.")
             default: break
             }
             lines.append(String(format: "Santé efficacité %.0f %%, âge %.0f %% (durée prévue %@).", eh, ageH100, fmt(nomH)))
@@ -752,7 +762,7 @@ enum IASiteGauge {
             why = "l'efficacité baisse vers le seuil d'usure"
         }
         let yoyoWorn = (yHealth ?? 100) <= 40
-        let worn = (effUsed.map { $0 <= thr } ?? false) || ageH >= nomH || yoyoWorn
+        let worn = (effH.map { $0 <= 40 } ?? false) || ageH >= nomH || yoyoWorn
         if worn {
             lines.append(ageH >= nomH ? "Durée prévue atteinte : site à changer."
                 : yoyoWorn ? "Trop de yoyo après les repas : site probablement usé, à changer."
@@ -791,7 +801,6 @@ enum IASiteGauge {
         r.normalCV = normalCV
         r.cvNow = cvS.last?[1]
         r.ageHealthNow = ageH100
-        r.effHealthNow = effNow.map { effHealth($0) }
         r.yoyoSeries = ySeries
         r.yoyoNow = yNow
         r.yoyoNormal = yNormal
@@ -804,7 +813,7 @@ enum IASiteGauge {
         r.bolusEffRel = bolusRel
         r.bolusEffSeries = bNormal.map { n in bSeries.map { [$0[0], $0[1] / n * 100] } } ?? []
         r.yoyoWeight = yWeight
-        r.effHealthNow = effUsed.map { effHealth($0) }
+        r.effHealthNow = effH
         last = r
         return r
     }

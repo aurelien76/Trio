@@ -14,6 +14,7 @@ struct IACarb {
     let fat: Double
     let protein: Double
     let note: String
+    var isFPU: Bool = false // glucides équivalents des lipides/protéines, étalés par Trio
 }
 
 struct IABolus {
@@ -180,7 +181,7 @@ enum IAData {
             c.sortDescriptors = [NSSortDescriptor(key: "date", ascending: true)]
             ds.carbs = ((try? ctx.fetch(c)) ?? []).compactMap { x in
                 guard let d = x.date else { return nil }
-                return IACarb(date: d, carbs: x.carbs, fat: x.fat, protein: x.protein, note: x.note ?? "")
+                return IACarb(date: d, carbs: x.carbs, fat: x.fat, protein: x.protein, note: x.note ?? "", isFPU: x.isFPU)
             }
 
             let p = PumpEventStored.fetchRequest()

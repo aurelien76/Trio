@@ -138,9 +138,9 @@ enum IABatteryTimer {
     static func chargeDate(_ k: IABatteryKind) async -> Date? {
         let manual = IABatteryMarkers.dates(k).last
         let detected = await detectedRecharges(k).last
-        var all = [manual, detected]
-        if k == .riley { all.append(await IABattery.load(.riley).start?.date) }
-        return all.compactMap { $0 }.max()
+        // Le début de segment de l'analyse % n'est plus utilisé : avec une pile régulée (% presque plat),
+        // la moindre variation le remettait à zéro (« 0.0 j »). Seules une vraie remontée ou une date notée comptent.
+        return [manual, detected].compactMap { $0 }.max()
     }
 
     struct Span { let from: Date; let to: Date; let auto: Bool
@@ -151,11 +151,6 @@ enum IABatteryTimer {
     static func previousDurations(_ k: IABatteryKind) async -> [Span] {
         var starts: [(Date, Bool)] = IABatteryMarkers.dates(k).map { ($0, false) }
         starts += await detectedRecharges(k).map { ($0, true) }
-        if k == .riley {
-            let r = await IABattery.load(.riley)
-            starts += r.previous.map { ($0.start, true) }
-            if let s = r.start?.date { starts.append((s, true)) }
-        }
         starts.sort { $0.0 < $1.0 }
         var dedup: [(Date, Bool)] = []
         for x in starts {
