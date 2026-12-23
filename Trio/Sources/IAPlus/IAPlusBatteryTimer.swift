@@ -386,10 +386,10 @@ struct IABatteryTimerSection: View {
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
-                .disabled(kind == .pump && IABatteryTimer.pumpTypeIsRechargeable)
+                .disabled(IABatteryTimer.pumpTypeIsRechargeable)
                 .onChange(of: on) { if loaded { IABatteryTimer.setOn(kind, on); onChange() } }
-                if kind == .pump && IABatteryTimer.pumpTypeIsRechargeable {
-                    Text("Type « Rechargeable 1,5 V » choisi dans les réglages de la pompe : suivi en jours activé.")
+                if IABatteryTimer.pumpTypeIsRechargeable {
+                    Text("Type « Rechargeable 1,5 V » choisi dans les réglages de la pompe : suivi en jours activé (pompe et OrangeLink, mêmes piles).")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             } header: { Text("Type de pile") } footer: {
