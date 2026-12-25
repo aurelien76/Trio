@@ -773,6 +773,18 @@ enum IASiteGauge {
         }
         lines.append(String(format: "Santé globale = la plus basse (efficacité, yoyo) : %.0f %%. L'âge est seulement affiché.", health))
 
+        // Un site ne s'améliore pas : la note garde le plus bas atteint pour ce site (seul un changement remet à 100 %).
+        // Remise à zéro si un réglage de seuil change, pour que le nouveau réglage s'applique.
+        let sig = String(format: "%.0f-%.0f", thr, startupEff)
+        let minKey = "iaplus.site.minHealth"
+        if let m = UserDefaults.standard.dictionary(forKey: minKey), let ms = m["site"] as? Double, let mv = m["min"] as? Double,
+           m["sig"] as? String == sig, abs(ms - site.timeIntervalSince1970) < 60, mv < health
+        {
+            lines.append(String(format: "Note gardée au plus bas atteint sur ce site : %.0f %% (calcul du moment %.0f %%). Un site ne s'améliore pas, seul un changement remet à 100 %%.", mv, health))
+            health = mv
+        }
+        UserDefaults.standard.set(["site": site.timeIntervalSince1970, "sig": sig, "min": health], forKey: minKey)
+
         // Fin estimée : la note descend-elle vers 40 % (usé) au rythme de la tendance d'efficacité ?
         var remaining: Double?
         var endWhy = ""
@@ -786,10 +798,10 @@ enum IASiteGauge {
         }
         _ = etaEff
         let yoyoWorn = (yHealth ?? 100) <= 40
-        let worn = (effH.map { $0 <= 40 } ?? false) || yoyoWorn
+        let worn = (effH.map { $0 <= 40 } ?? false) || yoyoWorn || health <= 40
         if worn {
             lines.append(yoyoWorn ? "Trop de yoyo après les repas : site probablement usé, à changer."
-                : "Efficacité sous le seuil : site à changer.")
+                : "Site usé (note à 40 % ou moins) : à changer.")
         } else if let rem = remaining {
             lines.append(String(format: "Fin estimée dans environ %@ (vers le %@), %@.", fmt(rem),
                                 IAFormat.dayTime.string(from: now.addingTimeInterval(rem * 3600)), endWhy))
