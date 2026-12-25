@@ -492,7 +492,7 @@ enum IASiteGauge {
         return max(10, 40 - 30 * (thr - e) / 30) // 10 % à 30 points sous le seuil, jamais 0 : le site délivre encore
     }
 
-    static let calcVersion = 10
+    static let calcVersion = 11
     static let endFmt: DateFormatter = {
         let f = DateFormatter(); f.locale = Locale(identifier: "fr_FR"); f.dateFormat = "EEEE d MMM 'à' HH'h'mm"; return f
     }()
@@ -775,7 +775,22 @@ enum IASiteGauge {
         } else {
             lines.append("Efficacité des bolus : pas encore assez de repas (ou d'historique) pour comparer, yoyo compté en entier.")
         }
-        lines.append(String(format: "Santé globale = la plus basse (efficacité, yoyo) : %.0f %%. L'âge est seulement affiché.", health))
+        // ── Note simple : (performance du site) × (facteur d'âge), jamais sous 10 % ──
+        // Performance = moyenne pondérée des signaux, en donnant le plus de poids à ce qui ne dépend pas
+        // de la déclaration des glucides (à jeun, montées sans repas). Repas et yoyo comptent moins.
+        let sFast: Double? = fastEff.map { effHealth($0) }
+        let sEff: Double = effNow.map { effHealth($0) } ?? 100
+        let sUam: Double = max(40, 100 - 15 * Double(uamFasting.count)) // chaque montée sans repas sur 24 h : −15
+        let sYoyo: Double = yHealth ?? 100
+        var parts: [(Double, Double)] = [(sEff, 0.2), (sUam, 0.3), (sYoyo, 0.2)]
+        if let f = sFast { parts.append((f, 0.3)) } else { parts[1].1 += 0.15; parts[0].1 += 0.15 }
+        let perf = parts.reduce(0.0) { $0 + $1.0 * $1.1 } / parts.reduce(0.0) { $0 + $1.1 }
+        // Âge : multiplie le reste, 1 jusqu'à la moitié de la durée cible, 0,85 à la cible, 0,7 à 1,5 fois
+        let n = nominalH
+        let ageF = ageH <= 0.5 * n ? 1 : max(0.6, 1 - 0.15 * (ageH - 0.5 * n) / (0.5 * n))
+        health = max(10, perf * ageF)
+        lines.append(String(format: "Note = performance %.0f %% × âge %.2f = %.0f %%. Performance : %@montées sans repas %.0f, efficacité %.0f, yoyo %.0f.",
+                            perf, ageF, health, sFast.map { String(format: "à jeun %.0f, ", $0) } ?? "", sUam, sEff, sYoyo))
 
         // Note affichée : calcul toutes les heures, moyenne pondérée des dernières heures (les plus récentes pèsent plus),
         // et jamais de remontée sur un même site (seul un changement remet à 100 %).
@@ -809,8 +824,18 @@ enum IASiteGauge {
         // Fin estimée : la note descend-elle vers 40 % (usé) au rythme de la tendance d'efficacité ?
         var remaining: Double?
         var endWhy = ""
-        if let e = effNow, let sl, sl < -0.2, health > 40 {
-            let rate = hOf(e) - hOf(e + sl) // points de note perdus par heure
+        // Pente des calculs horaires (note brute) : si elle baisse, on projette jusqu'à 40 %
+        if pts.count >= 3, health > 40 {
+            let xs = pts.map { ($0[0] - pts[0][0]) / 3600 }, ys = pts.map { $0[1] }
+            let mx = xs.reduce(0, +) / Double(xs.count), my = ys.reduce(0, +) / Double(ys.count)
+            let den = zip(xs, xs).reduce(0.0) { $0 + ($1.0 - mx) * ($1.1 - mx) }
+            if den > 0 {
+                let slopeH = zip(xs, ys).reduce(0.0) { $0 + ($1.0 - mx) * ($1.1 - my) } / den
+                if slopeH < -0.05 { remaining = min(240, (health - 40) / -slopeH); endWhy = "selon la baisse des derniers calculs horaires" }
+            }
+        }
+        if remaining == nil, let e = effNow, let sl, sl < -0.2, health > 40 {
+            let rate = (hOf(e) - hOf(e + sl)) * 0.35 * ageF // l'efficacité ne pèse qu'une partie de la note
             if rate > 0.05 { remaining = min(240, (health - 40) / rate); endWhy = "selon la baisse d'efficacité actuelle" }
         }
         if remaining == nil, health > 40 {
@@ -819,7 +844,8 @@ enum IASiteGauge {
         }
         _ = etaEff
         let yoyoWorn = (yHealth ?? 100) <= 40
-        let worn = (effH.map { $0 <= 40 } ?? false) || yoyoWorn || health <= 40
+        _ = yoyoWorn
+        let worn = health <= 40
         if worn {
             lines.append(yoyoWorn ? "Trop de yoyo après les repas : site probablement usé, à changer."
                 : "Site usé (note à 40 % ou moins) : à changer.")
@@ -1088,7 +1114,7 @@ struct IASiteView: View {
                     }
                 } label: { HStack { Text("Recalculer maintenant"); Spacer(); if refreshing { ProgressView() } } }
             } header: { Text("Santé du site") } footer: {
-                Text("Santé = la plus basse entre l'efficacité réelle du site et le yoyo après les repas (l'âge est seulement indicatif). Recalcul automatique toutes les heures (note lissée, sans remontée), et dès qu'un amorçage de canule est fait depuis la pompe (même information que « Âge de la canule » dans les réglages de la pompe).")
+                Text("Note = performance du site × facteur d'âge, jamais sous 10 % ni en remontée. Recalcul automatique toutes les heures (note lissée, sans remontée), et dès qu'un amorçage de canule est fait depuis la pompe (même information que « Âge de la canule » dans les réglages de la pompe).")
             }
 
             // Jauge globale puis détail par paramètre ; un appui ouvre le graphique dans le temps
@@ -1106,10 +1132,10 @@ struct IASiteView: View {
                 // Âge : indicatif seulement, n'entre pas dans la note. Cible 4 j, orange 1/2 j avant et après.
                 let nD = IASiteGauge.nominalH / 24
                 let ageD = gauge?.site.map { Date().timeIntervalSince($0) / 86400 }
-                IASiteCursor(title: "Âge (indicatif)", value: ageD.map { min($0, nD * 1.5) }, domain: 0 ... (nD * 1.5),
+                IASiteCursor(title: "Âge", value: ageD.map { min($0, nD * 1.5) }, domain: 0 ... (nD * 1.5),
                              zones: [(nD - 0.5, .green), (nD + 0.5, .orange), (nD * 1.5, .red)], center: nD,
                              valueText: ageD.map { String(format: "%.1f j", $0) } ?? "?",
-                             detail: String(format: "cible %.0f j, ne compte pas dans la note", nD))
+                             detail: String(format: "cible %.0f j · multiplie la note (×0,85 à la cible)", nD))
                 NavigationLink {
                     IASiteParamDetail(title: "Efficacité vs normale", unit: "%", points: gauge?.series ?? [], domain: 50 ... 150,
                                       lines: [("Normale", 100, .secondary), ("Usé", gauge?.wornEff ?? IASiteGauge.wornEff, .red)], projection: nil,
@@ -1172,7 +1198,7 @@ struct IASiteView: View {
                                  detail: gauge?.normalCV.map { String(format: "normale %.0f %%", $0) } ?? "")
                 }
             } header: { Text("Jauges") } footer: {
-                Text("Touche une jauge pour voir son évolution depuis la pose. Santé globale = la plus basse entre efficacité et yoyo après les repas. L'âge est seulement affiché. La stabilité est seulement indicative.")
+                Text("Touche une jauge pour voir son évolution depuis la pose. Note = performance du site (montées sans repas et efficacité à jeun surtout, puis efficacité et yoyo) × facteur d'âge (1 jusqu'à la moitié de la cible, 0,85 à la cible). Jamais sous 10 %, jamais de remontée. Efficacité des bolus et stabilité : indicatives.")
             }
 
             Section {
