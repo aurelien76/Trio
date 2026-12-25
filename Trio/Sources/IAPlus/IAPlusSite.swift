@@ -492,7 +492,7 @@ enum IASiteGauge {
         return max(10, 40 - 30 * (thr - e) / 30) // 10 % à 30 points sous le seuil, jamais 0 : le site délivre encore
     }
 
-    static let calcVersion = 9
+    static let calcVersion = 10
     static let endFmt: DateFormatter = {
         let f = DateFormatter(); f.locale = Locale(identifier: "fr_FR"); f.dateFormat = "EEEE d MMM 'à' HH'h'mm"; return f
     }()
@@ -688,7 +688,7 @@ enum IASiteGauge {
         let bMeals = cleanMeals(ds, from: site.addingTimeInterval(curStartH * 3600), to: now.addingTimeInterval(-4 * 3600))
         let bSeries: [[Double]] = bMeals.compactMap { m in mealBolusEff(ds, m).map { [m.timeIntervalSince1970, $0] } }
         let bolusRel: Double? = {
-            guard let n = bNormal, n > 0, bSeries.count >= 2, let c = med(bSeries.suffix(3).map { $0[1] }) else { return nil }
+            guard let n = bNormal, n > 0, bSeries.count >= 2, let c = med(bSeries.suffix(5).map { $0[1] }) else { return nil }
             return c / n * 100
         }()
 
@@ -699,11 +699,9 @@ enum IASiteGauge {
             else if let f = fastEff { diag = f < 90 ? "Usure probable" : f >= 95 ? "Déclaration repas" : "Indéterminé"; diagBy = "jeun" }
             // 2 montées ou plus sans aucun repas : usure, quoi que disent les bolus
             if diag != "Usure probable", uamFasting.count >= 2 { diag = "Usure probable"; diagBy = "nuit" }
-            // Sans mesure à jeun nette, l'efficacité des bolus tranche, sauf baisse trop forte pour être écartée
-            if diag == "Indéterminé", let b = bolusRel {
-                if b < 80 { diag = "Usure probable"; diagBy = "bolus" }
-                else if b >= 95, e >= thr - 20 { diag = "Déclaration repas"; diagBy = "bolus" }
-            }
+            // L'efficacité des bolus varie trop d'un repas à l'autre (estimation, gras, activité) : elle ne tranche plus.
+            // Sans montée à jeun ni mesure à jeun nette, des montées après repas seulement orientent vers la déclaration.
+            if diag == "Indéterminé", fastEff == nil, uamFasting.isEmpty, !uam.isEmpty, e >= thr - 20 { diag = "Déclaration repas"; diagBy = "repas" }
         }
         // Santé liée à l'efficacité. L'efficacité affichée reste toujours la mesure réelle (accueil et fiche identiques).
         // Repas mal déclaré : jugé sur l'efficacité à jeun si mesurée, sinon baisse comptée à moitié ; pas de fin anticipée.
@@ -736,7 +734,7 @@ enum IASiteGauge {
             case ("Usure probable", "nuit"): lines.append(String(format: "Diagnostic : usure probable, %d montées sans aucun repas dans les 4 h avant (souvent la nuit).", uamFasting.count))
             case ("Usure probable", _): lines.append("Diagnostic : usure probable, les bolus de repas font moins baisser que d'habitude.")
             case ("Déclaration repas", "jeun"): lines.append("Diagnostic : plutôt une déclaration des repas. À jeun le site est normal, la baisse vient des repas ou des montées non déclarées. Pas compté comme usure.")
-            case ("Déclaration repas", _): lines.append("Diagnostic : plutôt une déclaration des repas. Les bolus agissent normalement, mais à jeun n'a pas pu être mesuré : baisse comptée à moitié.")
+            case ("Déclaration repas", _): lines.append("Diagnostic : plutôt une déclaration des repas. Montées seulement après les repas, aucune à jeun ; à jeun pas mesurable : baisse comptée à 30 %.")
             case ("Indéterminé", _): lines.append("Diagnostic : baisse d'efficacité, cause indéterminée. Comptée en entier par prudence.")
             default: break
             }
@@ -758,7 +756,7 @@ enum IASiteGauge {
         let yNow = ySeries.count >= 2 ? med(ySeries.suffix(3).map { $0[1] }) : nil
         // Yoyo modéré par l'efficacité des bolus : si l'insuline fait baisser comme d'habitude,
         // les rebonds viennent plutôt du repas (dose ou déclaration) que du site
-        var yWeight: Double = bolusRel.map { $0 >= 90 ? 0.3 : $0 >= 75 ? 0.65 : 1 } ?? 1
+        var yWeight: Double = bolusRel.map { $0 >= 90 ? 0.65 : 1 } ?? 1 // indicatif : allège le yoyo au plus à 65 %
         // Yoyo très au-dessus de la normale ou usure probable : il compte quand même
         if let y = yNow {
             if y > yNormal + 140 { yWeight = max(yWeight, 0.65) } else if y > yNormal + 100 { yWeight = max(yWeight, 0.5) }
@@ -773,7 +771,7 @@ enum IASiteGauge {
             lines.append("Yoyo après les repas : pas encore 2 repas exploitables depuis la fin du démarrage.")
         }
         if let b = bolusRel {
-            lines.append(String(format: "Efficacité des bolus de repas : %.0f %% de ton habitude (baisse après le pic par rapport à l'insuline active). Yoyo compté à %.0f %%.", b, yWeight * 100))
+            lines.append(String(format: "Efficacité des bolus (indicatif, médiane des 5 derniers repas) : %.0f %% de ton habitude. Yoyo compté à %.0f %%.", b, yWeight * 100))
         } else {
             lines.append("Efficacité des bolus : pas encore assez de repas (ou d'historique) pour comparer, yoyo compté en entier.")
         }
@@ -1153,13 +1151,13 @@ struct IASiteView: View {
                 NavigationLink {
                     IASiteParamDetail(title: "Efficacité des bolus", unit: "%", points: gauge?.bolusEffSeries ?? [], domain: 0 ... 250,
                                       lines: [("Habitude", 100, .secondary), ("Faible", 75, .red)], projection: nil,
-                                      text: "Pour chaque repas : baisse de la glycémie dans les 2 h 30 après le pic, rapportée à l'insuline active au pic, comparée à tes repas des sites précédents (100 % = comme d'habitude). Une mesure seule varie beaucoup d'un repas à l'autre (gras, activité, glucides mal estimés) : la valeur retenue est la médiane des 3 derniers repas. Faible = le site absorbe mal ; normale = une baisse d'efficacité vient plutôt des repas.",
-                                      current: gauge?.bolusEffRel.map { String(format: "%.0f %% (médiane des 3 derniers repas)", $0) }, perEvent: true)
+                                      text: "Pour chaque repas : baisse de la glycémie dans les 2 h 30 après le pic, rapportée à l'insuline active au pic, comparée à tes repas des sites précédents (100 % = comme d'habitude). Une mesure seule varie beaucoup d'un repas à l'autre (gras, activité, glucides mal estimés) : la valeur retenue est la médiane des 5 derniers repas. Indicatif seulement : elle ne décide pas du diagnostic, elle allège au plus le yoyo à 65 %.",
+                                      current: gauge?.bolusEffRel.map { String(format: "%.0f %% (médiane des 5 derniers repas)", $0) }, perEvent: true)
                 } label: {
                     IASiteCursor(title: "Efficacité des bolus", value: gauge?.bolusEffRel, domain: 50 ... 150,
                                  zones: [(75, .red), (90, .orange), (150, .green)], center: 100,
                                  valueText: gauge?.bolusEffRel.map { String(format: "%.0f %%", $0) } ?? "?",
-                                 detail: gauge?.bolusEffRel != nil ? "médiane des 3 derniers repas" : "pas encore assez de repas")
+                                 detail: gauge?.bolusEffRel != nil ? "indicatif · médiane des 5 derniers repas" : "pas encore assez de repas")
                 }
                 NavigationLink {
                     IASiteParamDetail(title: "Stabilité glycémique", unit: "%", points: gauge?.cvSeries ?? [], domain: 0 ... 60,
