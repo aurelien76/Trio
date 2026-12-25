@@ -402,7 +402,7 @@ enum IASiteGauge {
         let d = y - normal
         if d <= 20 { return 100 }
         if d <= 80 { return 100 - 60 * (d - 20) / 60 }
-        return max(0, 40 - 40 * (d - 80) / 60)
+        return max(10, 40 - 30 * (d - 80) / 120) // jamais sous 10 % : un site qui délivre encore n'est pas à 0
     }
 
     /// Variabilité glycémique (coefficient de variation, %) sur [a, b]
@@ -489,10 +489,10 @@ enum IASiteGauge {
         let thr = wornEff
         if e >= 100 { return 100 }
         if e >= thr { return 40 + 60 * (e - thr) / (100 - thr) }
-        return max(0, 40 - 40 * (thr - e) / 30) // 0 % à 30 points sous le seuil
+        return max(10, 40 - 30 * (thr - e) / 30) // 10 % à 30 points sous le seuil, jamais 0 : le site délivre encore
     }
 
-    static let calcVersion = 8
+    static let calcVersion = 9
     static let endFmt: DateFormatter = {
         let f = DateFormatter(); f.locale = Locale(identifier: "fr_FR"); f.dateFormat = "EEEE d MMM 'à' HH'h'mm"; return f
     }()
@@ -761,7 +761,7 @@ enum IASiteGauge {
         var yWeight: Double = bolusRel.map { $0 >= 90 ? 0.3 : $0 >= 75 ? 0.65 : 1 } ?? 1
         // Yoyo très au-dessus de la normale ou usure probable : il compte quand même
         if let y = yNow {
-            if y > yNormal + 140 { yWeight = 1 } else if y > yNormal + 100 { yWeight = max(yWeight, 0.65) }
+            if y > yNormal + 140 { yWeight = max(yWeight, 0.65) } else if y > yNormal + 100 { yWeight = max(yWeight, 0.5) }
         }
         if diag == "Usure probable" { yWeight = 1 }
         let yHealth = yNow.map { 100 - (100 - yoyoHealth($0, normal: yNormal)) * yWeight }
@@ -784,7 +784,7 @@ enum IASiteGauge {
         // Remise à zéro si un réglage change, pour que le nouveau réglage s'applique.
         let rawHealth = health
         let win = smoothH
-        let sig = String(format: "%.0f-%.0f-%.0f", thr, startupEff, win)
+        let sig = String(format: "%.0f-%.0f-%.0f-%d", thr, startupEff, win, calcVersion)
         let histKey = "iaplus.site.healthHist"
         var pts: [[Double]] = []
         var shownPrev: Double?
@@ -1090,7 +1090,7 @@ struct IASiteView: View {
                     }
                 } label: { HStack { Text("Recalculer maintenant"); Spacer(); if refreshing { ProgressView() } } }
             } header: { Text("Santé du site") } footer: {
-                Text("Santé = la plus basse entre l'efficacité réelle du site et le yoyo après les repas (l'âge est seulement indicatif). Recalcul automatique 4 fois par jour, et dès qu'un amorçage de canule est fait depuis la pompe (même information que « Âge de la canule » dans les réglages de la pompe).")
+                Text("Santé = la plus basse entre l'efficacité réelle du site et le yoyo après les repas (l'âge est seulement indicatif). Recalcul automatique toutes les heures (note lissée, sans remontée), et dès qu'un amorçage de canule est fait depuis la pompe (même information que « Âge de la canule » dans les réglages de la pompe).")
             }
 
             // Jauge globale puis détail par paramètre ; un appui ouvre le graphique dans le temps
