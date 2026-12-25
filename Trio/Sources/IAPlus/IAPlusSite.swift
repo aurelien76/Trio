@@ -209,7 +209,7 @@ enum IASiteGauge {
             let manual = IASiteMarkers.dates.last
             let newest = [pump, manual].compactMap { $0 }.max()
             if let l = last, l.v == IASiteGauge.calcVersion || l.site == nil { // calcul d'une ancienne version : on refait tout de suite
-                let period: Double = (l.phase == "Démarrage" || l.phase == "Démarrage anormal") ? 2 * 3600 : 6 * 3600
+                let period: Double = (l.phase == "Démarrage" || l.phase == "Démarrage anormal") ? 2 * 3600 : 3600 // toutes les heures : la note affichée est lissée sur les dernières heures
                 if Date().timeIntervalSince(l.computedAt) < period {
                     var sameSite = true
                     if let n = newest {
@@ -307,6 +307,12 @@ enum IASiteGauge {
     }
 
     /// Démarrage anormal : efficacité corrigée (par rapport à un démarrage habituel à la même heure) sous ce %, 2 heures de suite
+    /// Lissage de la note : moyenne pondérée des calculs horaires sur cette durée (heures)
+    static var smoothH: Double {
+        get { UserDefaults.standard.object(forKey: "iaplus.site.smoothH") as? Double ?? 6 }
+        set { UserDefaults.standard.set(newValue, forKey: "iaplus.site.smoothH") }
+    }
+
     static var startupBadEff: Double {
         get { UserDefaults.standard.object(forKey: "iaplus.site.startupBadEff") as? Double ?? 75 }
         set { UserDefaults.standard.set(newValue, forKey: "iaplus.site.startupBadEff") }
@@ -486,7 +492,7 @@ enum IASiteGauge {
         return max(0, 40 - 40 * (thr - e) / 30) // 0 % à 30 points sous le seuil
     }
 
-    static let calcVersion = 7
+    static let calcVersion = 8
     static let endFmt: DateFormatter = {
         let f = DateFormatter(); f.locale = Locale(identifier: "fr_FR"); f.dateFormat = "EEEE d MMM 'à' HH'h'mm"; return f
     }()
@@ -773,17 +779,34 @@ enum IASiteGauge {
         }
         lines.append(String(format: "Santé globale = la plus basse (efficacité, yoyo) : %.0f %%. L'âge est seulement affiché.", health))
 
-        // Un site ne s'améliore pas : la note garde le plus bas atteint pour ce site (seul un changement remet à 100 %).
-        // Remise à zéro si un réglage de seuil change, pour que le nouveau réglage s'applique.
-        let sig = String(format: "%.0f-%.0f", thr, startupEff)
-        let minKey = "iaplus.site.minHealth"
-        if let m = UserDefaults.standard.dictionary(forKey: minKey), let ms = m["site"] as? Double, let mv = m["min"] as? Double,
-           m["sig"] as? String == sig, abs(ms - site.timeIntervalSince1970) < 60, mv < health
+        // Note affichée : calcul toutes les heures, moyenne pondérée des dernières heures (les plus récentes pèsent plus),
+        // et jamais de remontée sur un même site (seul un changement remet à 100 %).
+        // Remise à zéro si un réglage change, pour que le nouveau réglage s'applique.
+        let rawHealth = health
+        let win = smoothH
+        let sig = String(format: "%.0f-%.0f-%.0f", thr, startupEff, win)
+        let histKey = "iaplus.site.healthHist"
+        var pts: [[Double]] = []
+        var shownPrev: Double?
+        if let m = UserDefaults.standard.dictionary(forKey: histKey), let ms = m["site"] as? Double,
+           m["sig"] as? String == sig, abs(ms - site.timeIntervalSince1970) < 60
         {
-            lines.append(String(format: "Note gardée au plus bas atteint sur ce site : %.0f %% (calcul du moment %.0f %%). Un site ne s'améliore pas, seul un changement remet à 100 %%.", mv, health))
-            health = mv
+            pts = (m["pts"] as? [[Double]]) ?? []
+            shownPrev = m["shown"] as? Double
         }
-        UserDefaults.standard.set(["site": site.timeIntervalSince1970, "sig": sig, "min": health], forKey: minKey)
+        let nowTs = now.timeIntervalSince1970
+        if let last = pts.last, nowTs - last[0] < 50 * 60 { pts[pts.count - 1] = [last[0], rawHealth] } else { pts.append([nowTs, rawHealth]) }
+        pts = pts.filter { nowTs - $0[0] <= win * 3600 + 60 }
+        var wSum = 0.0, hSum = 0.0
+        for p in pts {
+            let w = 1 - 0.5 * min(1, (nowTs - p[0]) / (win * 3600)) // 1 pour le calcul actuel, 0,5 pour le plus ancien
+            wSum += w; hSum += w * p[1]
+        }
+        let smooth = wSum > 0 ? hSum / wSum : rawHealth
+        health = min(shownPrev ?? 100, smooth)
+        UserDefaults.standard.set(["site": site.timeIntervalSince1970, "sig": sig, "pts": pts, "shown": health], forKey: histKey)
+        lines.append(String(format: "Note affichée %.0f %% : moyenne pondérée de %d calcul%@ horaire%@ sur %.0f h (calcul du moment %.0f %%), sans remontée sur ce site.",
+                            health, pts.count, pts.count > 1 ? "s" : "", pts.count > 1 ? "s" : "", win, rawHealth))
 
         // Fin estimée : la note descend-elle vers 40 % (usé) au rythme de la tendance d'efficacité ?
         var remaining: Double?
@@ -961,6 +984,7 @@ struct IASiteView: View {
     @State private var wornEff = IASiteGauge.wornEff
     @State private var nominalH = IASiteGauge.nominalH
     @State private var recalcTask: Task<Void, Never>?
+    @State private var smoothH = IASiteGauge.smoothH
     @State private var startupEff = IASiteGauge.startupEff
     @State private var startupBadEff = IASiteGauge.startupBadEff
     @State private var status = IASiteAlertSettings.lastCheckText
@@ -1156,6 +1180,8 @@ struct IASiteView: View {
             Section {
                 Stepper(String(format: "Usé quand l'efficacité passe sous %.0f %% de la normale", wornEff), value: $wornEff, in: 50 ... 95, step: 5)
                     .onChange(of: wornEff) { IASiteGauge.wornEff = wornEff; recalcSoon() }
+                Stepper(String(format: "Note lissée sur %.0f h", smoothH), value: $smoothH, in: 3 ... 24, step: 1)
+                    .onChange(of: smoothH) { IASiteGauge.smoothH = smoothH; recalcSoon() }
                 Stepper(String(format: "Fin du démarrage à %.0f %% d'efficacité", startupEff), value: $startupEff, in: 70 ... 100, step: 5)
                     .onChange(of: startupEff) { IASiteGauge.startupEff = startupEff; recalcSoon() }
                 Stepper(String(format: "Démarrage anormal sous %.0f %%", startupBadEff), value: $startupBadEff, in: 50 ... 95, step: 5)

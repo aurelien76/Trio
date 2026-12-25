@@ -86,3 +86,4 @@ Code dans `Trio/Sources/IAPlus/`. Quelques lignes d'accroche dans les écrans ex
 ### Raccourci « Repas photo IA »
 Action Raccourcis (et Siri : « Trio photo repas ») qui ouvre Trio sur l'appareil photo du repas par IA ; l'analyse se lance après la photo, puis retour à l'écran des glucides et du bolus. À placer sur l'écran verrouillé (commande « Raccourci »), le bouton Action ou le Centre de contrôle. Rien n'est injecté automatiquement : glucides et bolus restent à valider.
 
+- **Note du site lissée** : calcul toutes les heures, note affichée = moyenne pondérée des calculs des 6 dernières heures (réglable 3 à 24 h, les plus récents pèsent plus), sans jamais remonter sur un même site ; seul un nouveau site remet à 100 %. Les montées sans repas (souvent la nuit) orientent vers l'usure.
