@@ -434,7 +434,7 @@ enum IASiteGauge {
             let s0 = t.addingTimeInterval(-4 * 3600)
             if !ds.carbs(from: s0.addingTimeInterval(-4 * 3600), to: t).contains(where: { $0.carbs >= 1 && !$0.isFPU }),
                !ds.boluses(from: s0.addingTimeInterval(-3 * 3600), to: t).contains(where: { !$0.smb }),
-               maxRise(ds, s0, t) < 40, let n = need(ds, s0, t)
+               let n = need(ds, s0, t)
             {
                 out.append((t, n))
             }
@@ -486,7 +486,7 @@ enum IASiteGauge {
         return max(0, 40 - 40 * (thr - e) / 30) // 0 % à 30 points sous le seuil
     }
 
-    static let calcVersion = 6
+    static let calcVersion = 7
     static let endFmt: DateFormatter = {
         let f = DateFormatter(); f.locale = Locale(identifier: "fr_FR"); f.dateFormat = "EEEE d MMM 'à' HH'h'mm"; return f
     }()
@@ -668,6 +668,9 @@ enum IASiteGauge {
         let fast24 = fastPts.filter { $0.t >= from24 }.map(\.e)
         let fastEff = fast24.count >= 3 ? med(fast24) : nil
         let uam = uamEvents(ds, from: from24, to: now)
+        // Montées à jeun : aucun glucide déclaré dans les 4 h avant (souvent la nuit). Sans repas, ce n'est pas une
+        // erreur de déclaration : c'est le site qui n'absorbe plus bien.
+        let uamFasting = uam.filter { d in !ds.carbs(from: d.addingTimeInterval(-4 * 3600), to: d.addingTimeInterval(1800)).contains(where: { $0.carbs >= 5 && !$0.isFPU }) }
         // Efficacité des bolus de repas : habitude apprise sur les sites précédents
         var pastB: [Double] = []
         for p in pastRaw {
@@ -688,6 +691,8 @@ enum IASiteGauge {
         if let e = effNow {
             if e >= 95 { diag = "Normal" }
             else if let f = fastEff { diag = f < 90 ? "Usure probable" : f >= 95 ? "Déclaration repas" : "Indéterminé"; diagBy = "jeun" }
+            // 2 montées ou plus sans aucun repas : usure, quoi que disent les bolus
+            if diag != "Usure probable", uamFasting.count >= 2 { diag = "Usure probable"; diagBy = "nuit" }
             // Sans mesure à jeun nette, l'efficacité des bolus tranche, sauf baisse trop forte pour être écartée
             if diag == "Indéterminé", let b = bolusRel {
                 if b < 80 { diag = "Usure probable"; diagBy = "bolus" }
@@ -722,6 +727,7 @@ enum IASiteGauge {
             }
             switch (diag, diagBy) {
             case ("Usure probable", "jeun"): lines.append("Diagnostic : usure probable, l'efficacité baisse aussi à jeun.")
+            case ("Usure probable", "nuit"): lines.append(String(format: "Diagnostic : usure probable, %d montées sans aucun repas dans les 4 h avant (souvent la nuit).", uamFasting.count))
             case ("Usure probable", _): lines.append("Diagnostic : usure probable, les bolus de repas font moins baisser que d'habitude.")
             case ("Déclaration repas", "jeun"): lines.append("Diagnostic : plutôt une déclaration des repas. À jeun le site est normal, la baisse vient des repas ou des montées non déclarées. Pas compté comme usure.")
             case ("Déclaration repas", _): lines.append("Diagnostic : plutôt une déclaration des repas. Les bolus agissent normalement, mais à jeun n'a pas pu être mesuré : baisse comptée à moitié.")
@@ -746,7 +752,12 @@ enum IASiteGauge {
         let yNow = ySeries.count >= 2 ? med(ySeries.suffix(3).map { $0[1] }) : nil
         // Yoyo modéré par l'efficacité des bolus : si l'insuline fait baisser comme d'habitude,
         // les rebonds viennent plutôt du repas (dose ou déclaration) que du site
-        let yWeight: Double = bolusRel.map { $0 >= 90 ? 0.3 : $0 >= 75 ? 0.65 : 1 } ?? 1
+        var yWeight: Double = bolusRel.map { $0 >= 90 ? 0.3 : $0 >= 75 ? 0.65 : 1 } ?? 1
+        // Yoyo très au-dessus de la normale ou usure probable : il compte quand même
+        if let y = yNow {
+            if y > yNormal + 140 { yWeight = 1 } else if y > yNormal + 100 { yWeight = max(yWeight, 0.65) }
+        }
+        if diag == "Usure probable" { yWeight = 1 }
         let yHealth = yNow.map { 100 - (100 - yoyoHealth($0, normal: yNormal)) * yWeight }
         if let y = yNow, let yh = yHealth {
             health = min(health, yh)
