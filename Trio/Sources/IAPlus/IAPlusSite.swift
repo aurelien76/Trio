@@ -892,6 +892,12 @@ enum IASiteGauge {
             let rate = (hOf(e) - hOf(e + sl)) * 0.35 * ageF // l'efficacité ne pèse qu'une partie de la note
             if rate > 0.05 { remaining = min(240, (health - 40) / rate); endWhy = "selon la baisse d'efficacité actuelle" }
         }
+        // Sinon : l'âge continue de faire baisser la note (facteur ×0,85 à la cible, ×0,7 à 1,5 fois)
+        if remaining == nil, health > 40, perf * 0.6 < 40 {
+            let target = 40 / max(1, perf) // facteur d'âge qui donnerait 40 %
+            let hAt = target >= 0.85 ? 0.5 * n + (1 - target) / 0.15 * 0.5 * n : n + (0.85 - target) / 0.15 * 0.5 * n
+            if hAt > ageH { remaining = min(240, hAt - ageH); endWhy = "avec l'âge du site, à performance égale" }
+        }
         if remaining == nil, health > 40 {
             let reached = past.compactMap(\.hoursToWorn)
             if reached.count >= 2, let m = med(reached), m > ageH { remaining = m - ageH; endWhy = "selon la durée de tes sites précédents" }
@@ -1163,7 +1169,7 @@ struct IASiteView: View {
                             Label("Pas de fin estimée", systemImage: "calendar")
                                 .font(.subheadline).bold()
                             Text(g.phase == "Démarrage" ? "Démarrage en cours · posé depuis \(posed)"
-                                : "Note stable pour l'instant · posé depuis \(posed)").font(.caption).foregroundStyle(.secondary)
+                                : "Performance stable, fin au-delà de 1,5 fois la cible · posé depuis \(posed)").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
