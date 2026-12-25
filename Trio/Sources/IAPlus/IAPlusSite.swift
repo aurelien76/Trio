@@ -816,7 +816,9 @@ enum IASiteGauge {
             wSum += w; hSum += w * p[1]
         }
         let smooth = wSum > 0 ? hSum / wSum : rawHealth
-        health = min(shownPrev ?? 100, smooth)
+        // Juste après le démarrage (pendant le temps du lissage), la note peut encore bouger dans les deux sens
+        let settling = ageH < curStartH + win
+        health = settling ? smooth : min(shownPrev ?? smooth, smooth)
         UserDefaults.standard.set(["site": site.timeIntervalSince1970, "sig": sig, "pts": pts, "shown": health], forKey: histKey)
         lines.append(String(format: "Note affichée %.0f %% : moyenne pondérée de %d calcul%@ horaire%@ sur %.0f h (calcul du moment %.0f %%), sans remontée sur ce site.",
                             health, pts.count, pts.count > 1 ? "s" : "", pts.count > 1 ? "s" : "", win, rawHealth))
@@ -862,9 +864,20 @@ enum IASiteGauge {
             }
         }
         // Séries pour les graphiques : santé globale, variabilité glycémique (indicative, non comptée)
+        // Historique reconstruit comme la note : efficacité × âge, lissée, libre pendant le démarrage
+        // (+ le temps du lissage), puis jamais de remontée.
         var hSeries: [[Double]] = [[site.timeIntervalSince1970, 100]]
+        var recent: [Double] = []
+        var low = 100.0
+        let freeUntil = site.addingTimeInterval((curStartH + win) * 3600)
         for p in effPts {
-            hSeries.append([p.t.timeIntervalSince1970, effHealth(p.e)])
+            let a = p.t.timeIntervalSince(site) / 3600
+            let af = a <= 0.5 * n ? 1 : max(0.6, 1 - 0.15 * (a - 0.5 * n) / (0.5 * n))
+            let raw = max(10, (0.35 * effHealth(p.e) + 0.65 * 100) * af) // l'efficacité seule ne pèse qu'une part de la note
+            recent.append(raw); if recent.count > max(1, Int(win / 2)) { recent.removeFirst() } // points toutes les 2 h
+            let sm = recent.reduce(0, +) / Double(recent.count)
+            if p.t < freeUntil { low = sm } else { low = min(low, sm) }
+            hSeries.append([p.t.timeIntervalSince1970, low])
         }
         hSeries.append([now.timeIntervalSince1970, health])
         let cvS: [[Double]] = curS.compactMap { p in cv(ds, p.t.addingTimeInterval(-12 * 3600), p.t).map { [p.t.timeIntervalSince1970, $0] } }
@@ -1122,7 +1135,7 @@ struct IASiteView: View {
                 NavigationLink {
                     IASiteParamDetail(title: "Santé globale", unit: "%", points: gauge?.healthSeries ?? [], domain: 0 ... 100,
                                       lines: [("Usé", 40, .red)], projection: projection(),
-                                      text: "La plus basse entre l'efficacité et l'âge. En pointillé : projection jusqu'à la fin estimée.")
+                                      text: "Note = performance × âge, lissée et sans remontée après le démarrage. Avant la dernière mesure, l'historique est reconstruit à partir de l'efficacité seule (approximation). En pointillé : projection jusqu'à la fin estimée.")
                 } label: {
                     IASiteCursor(title: "Santé globale", value: gauge?.score.map { Double($0) }, domain: 0 ... 100,
                                  zones: [(40, .red), (70, .orange), (100, .green)], center: nil,
