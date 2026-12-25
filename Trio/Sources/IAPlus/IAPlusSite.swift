@@ -919,15 +919,15 @@ enum IASiteGauge {
         // Historique reconstruit comme la note : efficacité × âge, lissée, libre pendant le démarrage
         // (+ le temps du lissage), puis jamais de remontée.
         var hSeries: [[Double]] = [[site.timeIntervalSince1970, 100]]
-        var recent: [Double] = []
+        var lastRaw: [Double] = []
         var low = 100.0
         let freeUntil = site.addingTimeInterval((curStartH + win) * 3600)
         for p in effPts {
             let a = p.t.timeIntervalSince(site) / 3600
             let af = a <= 0.5 * n ? 1 : max(0.6, 1 - 0.15 * (a - 0.5 * n) / (0.5 * n))
             let raw = max(10, (0.35 * effHealth(p.e) + 0.65 * 100) * af) // l'efficacité seule ne pèse qu'une part de la note
-            recent.append(raw); if recent.count > max(1, Int(win / 2)) { recent.removeFirst() } // points toutes les 2 h
-            let sm = recent.reduce(0, +) / Double(recent.count)
+            lastRaw.append(raw); if lastRaw.count > max(1, Int(win / 2)) { lastRaw.removeFirst() } // points toutes les 2 h
+            let sm = lastRaw.reduce(0, +) / Double(lastRaw.count)
             if p.t < freeUntil { low = sm } else { low = min(low, sm) }
             hSeries.append([p.t.timeIntervalSince1970, low])
         }
