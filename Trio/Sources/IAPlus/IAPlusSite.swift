@@ -452,17 +452,24 @@ enum IASiteGauge {
     /// Efficacité d'un bolus de repas : après le pic (dans les 3 h), baisse obtenue en 2 h 30
     /// rapportée à la baisse attendue de l'insuline active au pic (IOB × ISF), en %.
     /// Même si la dose était trop faible, l'insuline donnée doit faire baisser en proportion, comme d'habitude.
-    /// Efficacité des corrections : bolus manuel ≥ 0,5 U sans glucides de 3 h avant à 3 h après.
-    /// Baisse obtenue en 4 h (glycémie au bolus − plus bas entre 1 h et 4 h) rapportée à bolus × ISF, en %.
-    /// Ne dépend pas de la déclaration des repas : c'est la mesure la plus directe de ce que le site délivre.
+    /// Corrections sans repas : bolus manuel ≥ 0,5 U sans glucides de 3 h avant à 3 h après.
+    /// Pour chacune : [date, baisse en % de bolus × ISF, délai avant que ça baisse (min), durée de la baisse (min)].
+    /// Ne dépend pas de la déclaration des repas : mesure directe de ce que le site délivre et à quelle vitesse.
     static func corrections(_ ds: IADataset, from a: Date, to b: Date) -> [[Double]] {
         ds.boluses(from: a, to: b).compactMap { x in
-            guard !x.smb, x.units >= 0.5, x.date < Date().addingTimeInterval(-4 * 3600),
+            guard !x.smb, x.units >= 0.5, x.date < Date().addingTimeInterval(-5 * 3600),
                   !ds.carbs(from: x.date.addingTimeInterval(-3 * 3600), to: x.date.addingTimeInterval(3 * 3600)).contains(where: { $0.carbs >= 1 && !$0.isFPU }),
                   let bg0 = ds.bg(at: x.date), let isf = ds.profile.isf(at: x.date), isf > 0 else { return nil }
-            let after = ds.glucose(from: x.date.addingTimeInterval(3600), to: x.date.addingTimeInterval(4 * 3600)).map(\.value)
-            guard after.count >= 20, let mn = after.min() else { return nil }
-            return [x.date.timeIntervalSince1970, min(200, max(0, (bg0 - mn) / (x.units * isf) * 100))]
+            let g = ds.glucose(from: x.date, to: x.date.addingTimeInterval(5 * 3600))
+            guard g.count >= 30, let nadir = g.min(by: { $0.value < $1.value }) else { return nil }
+            let drop = bg0 - nadir.value
+            guard drop > 5 else { return [x.date.timeIntervalSince1970, 0, 300, 0] }
+            let amp = min(200, drop / (x.units * isf) * 100)
+            let seuil = bg0 - max(10, 0.25 * drop)
+            let start = g.first(where: { $0.value <= seuil })?.date ?? nadir.date
+            let delay = start.timeIntervalSince(x.date) / 60
+            let dur = max(0, nadir.date.timeIntervalSince(start) / 60)
+            return [x.date.timeIntervalSince1970, amp, delay, dur]
         }
     }
 
@@ -506,7 +513,7 @@ enum IASiteGauge {
         return max(10, 40 - 30 * (thr - e) / 30) // 10 % à 30 points sous le seuil, jamais 0 : le site délivre encore
     }
 
-    static let calcVersion = 12
+    static let calcVersion = 13
     static let endFmt: DateFormatter = {
         let f = DateFormatter(); f.locale = Locale(identifier: "fr_FR"); f.dateFormat = "EEEE d MMM 'à' HH'h'mm"; return f
     }()
@@ -702,13 +709,19 @@ enum IASiteGauge {
         let bMeals = cleanMeals(ds, from: site.addingTimeInterval(curStartH * 3600), to: now.addingTimeInterval(-4 * 3600))
         let bSeries: [[Double]] = bMeals.compactMap { m in mealBolusEff(ds, m).map { [m.timeIntervalSince1970, $0] } }
         // Corrections (bolus sans repas) : habitude des sites précédents, puis médiane des 3 dernières du site en cours
-        let pastC: [Double] = pastRaw.flatMap { p in corrections(ds, from: p.start.addingTimeInterval(st.hours * 3600), to: p.end).map { $0[1] } }
-        let cNormal = pastC.count >= 3 ? med(pastC) : nil
+        let pastC: [[Double]] = pastRaw.flatMap { p in corrections(ds, from: p.start.addingTimeInterval(st.hours * 3600), to: p.end) }
         let cSeries = corrections(ds, from: site.addingTimeInterval(curStartH * 3600), to: now)
-        let corrRel: Double? = {
-            guard let n = cNormal, n > 0, !cSeries.isEmpty, let c = med(cSeries.suffix(3).map { $0[1] }) else { return nil }
-            return min(150, c / n * 100)
-        }()
+        // 3 paramètres comparés à l'habitude : combien ça baisse, au bout de combien de temps, pendant combien de temps
+        func rel(_ k: Int, inverse: Bool = false) -> Double? {
+            guard pastC.count >= 3, let n = med(pastC.map { $0[k] }), n > 0, !cSeries.isEmpty,
+                  let c = med(cSeries.suffix(3).map { $0[k] }) else { return nil }
+            return min(150, inverse ? (c > 0 ? n / c * 100 : 150) : c / n * 100)
+        }
+        let corrRel = rel(1) // baisse
+        let corrDelayRel = rel(2, inverse: true) // délai : plus long = moins bien
+        let corrDurRel = rel(3) // durée : plus courte = moins bien
+        let cNow = cSeries.suffix(3)
+        let corrDelay = cNow.isEmpty ? nil : med(cNow.map { $0[2] }), corrDur = cNow.isEmpty ? nil : med(cNow.map { $0[3] })
         let bolusRel: Double? = {
             guard let n = bNormal, n > 0, bSeries.count >= 2, let c = med(bSeries.suffix(5).map { $0[1] }) else { return nil }
             return c / n * 100
@@ -721,7 +734,9 @@ enum IASiteGauge {
             else if let f = fastEff { diag = f < 90 ? "Usure probable" : f >= 95 ? "Déclaration repas" : "Indéterminé"; diagBy = "jeun" }
             // 2 montées ou plus sans aucun repas : usure, quoi que disent les bolus
             if diag != "Usure probable", uamFasting.count >= 2 { diag = "Usure probable"; diagBy = "nuit" }
-            if diag != "Usure probable", let c = corrRel, c < 75 { diag = "Usure probable"; diagBy = "corrections" }
+            if diag != "Usure probable", let c = corrRel, c < 75 || (corrDelayRel ?? 100) < 70 || (corrDurRel ?? 100) < 70 {
+                _ = c; diag = "Usure probable"; diagBy = "corrections"
+            }
             // L'efficacité des bolus varie trop d'un repas à l'autre (estimation, gras, activité) : elle ne tranche plus.
             // Sans montée à jeun ni mesure à jeun nette, des montées après repas seulement orientent vers la déclaration.
             if diag == "Indéterminé", fastEff == nil, uamFasting.isEmpty, !uam.isEmpty, e >= thr - 20 { diag = "Déclaration repas"; diagBy = "repas" }
@@ -754,7 +769,7 @@ enum IASiteGauge {
             }
             switch (diag, diagBy) {
             case ("Usure probable", "jeun"): lines.append("Diagnostic : usure probable, l'efficacité baisse aussi à jeun.")
-            case ("Usure probable", "corrections"): lines.append(String(format: "Diagnostic : usure probable, tes corrections sans repas font baisser %.0f %% de l'habitude.", corrRel ?? 0))
+            case ("Usure probable", "corrections"): lines.append("Diagnostic : usure probable, tes corrections sans repas agissent moins bien que d'habitude.")
             case ("Usure probable", "nuit"): lines.append(String(format: "Diagnostic : usure probable, %d montées sans aucun repas dans les 4 h avant (souvent la nuit).", uamFasting.count))
             case ("Usure probable", _): lines.append("Diagnostic : usure probable, les bolus de repas font moins baisser que d'habitude.")
             case ("Déclaration repas", "jeun"): lines.append("Diagnostic : plutôt une déclaration des repas. À jeun le site est normal, la baisse vient des repas ou des montées non déclarées. Pas compté comme usure.")
@@ -799,6 +814,13 @@ enum IASiteGauge {
         } else {
             lines.append("Efficacité des bolus : pas encore assez de repas (ou d'historique) pour comparer, yoyo compté en entier.")
         }
+        if let a = corrRel {
+            lines.append(String(format: "Corrections sans repas (3 dernières) : baisse %.0f %% de l'habitude, commence à baisser après %.0f min (%@), baisse pendant %.0f min (%@).",
+                                a, corrDelay ?? 0, corrDelayRel.map { $0 >= 95 ? "normal" : $0 >= 75 ? "un peu lent" : "lent" } ?? "?",
+                                corrDur ?? 0, corrDurRel.map { $0 >= 95 ? "normal" : $0 >= 75 ? "un peu court" : "court" } ?? "?"))
+        } else if !cSeries.isEmpty {
+            lines.append("Corrections sans repas : pas encore assez d'historique sur tes sites précédents pour comparer.")
+        }
         // ── Note simple : (performance du site) × (facteur d'âge), jamais sous 10 % ──
         // Performance = moyenne pondérée des signaux, en donnant le plus de poids à ce qui ne dépend pas
         // de la déclaration des glucides (à jeun, montées sans repas). Repas et yoyo comptent moins.
@@ -809,7 +831,10 @@ enum IASiteGauge {
         var parts: [(Double, Double)] = [(sEff, 0.2), (sUam, 0.3), (sYoyo, 0.2)]
         if let f = sFast { parts.append((f, 0.3)) } else { parts[1].1 += 0.15; parts[0].1 += 0.15 }
         // Corrections sans repas : signal fort quand il existe (100 % = comme sur tes sites précédents)
-        let sCorr: Double? = corrRel.map { $0 >= 100 ? 100 : $0 >= 75 ? 40 + 60 * ($0 - 75) / 25 : max(10, 40 - 30 * (75 - $0) / 30) }
+        func sc(_ r: Double) -> Double { r >= 100 ? 100 : r >= 75 ? 40 + 60 * (r - 75) / 25 : max(10, 40 - 30 * (75 - r) / 30) }
+        let sCorr: Double? = corrRel.map { a in
+            0.5 * sc(a) + 0.25 * sc(corrDelayRel ?? a) + 0.25 * sc(corrDurRel ?? a)
+        }
         if let c = sCorr { parts.append((c, 0.35)) }
         let perf = parts.reduce(0.0) { $0 + $1.0 * $1.1 } / parts.reduce(0.0) { $0 + $1.1 }
         // Âge : multiplie le reste, 1 jusqu'à la moitié de la durée cible, 0,85 à la cible, 0,7 à 1,5 fois
@@ -817,7 +842,7 @@ enum IASiteGauge {
         let ageF = ageH <= 0.5 * n ? 1 : max(0.6, 1 - 0.15 * (ageH - 0.5 * n) / (0.5 * n))
         health = max(10, perf * ageF)
         lines.append(String(format: "Note = performance %.0f %% × âge %.2f = %.0f %%. Performance : %@montées sans repas %.0f, efficacité %.0f, yoyo %.0f.",
-                            perf, ageF, health, (sFast.map { String(format: "à jeun %.0f, ", $0) } ?? "") + (corrRel.map { String(format: "corrections sans repas %.0f %% de l'habitude, ", $0) } ?? ""), sUam, sEff, sYoyo))
+                            perf, ageF, health, (sFast.map { String(format: "à jeun %.0f, ", $0) } ?? "") + (sCorr.map { String(format: "corrections sans repas %.0f, ", $0) } ?? ""), sUam, sEff, sYoyo))
 
         // Note affichée : calcul toutes les heures, moyenne pondérée des dernières heures (les plus récentes pèsent plus),
         // et jamais de remontée sur un même site (seul un changement remet à 100 %).
