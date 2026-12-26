@@ -479,7 +479,12 @@ enum IASiteGauge {
     /// même si la glycémie reste correcte.
     static func trioRatio(_ ds: IADataset, _ a: Date, _ b: Date) -> Double? {
         let v: [Double] = ds.loops(from: a, to: b).compactMap { l in
-            guard let r = l.sens, r > 0, let g = ds.bg(at: l.date), g >= 80, g <= 160 else { return nil }
+            guard let r = l.sens, r > 0, let g = ds.bg(at: l.date), g >= 80, g <= 160,
+                  // à jeun seulement : pas de glucides 4 h avant ni de bolus manuel 3 h avant, sinon un repas mal
+                  // déclaré ou mal dosé ferait monter le ratio sans que le site y soit pour quelque chose
+                  !ds.carbs(from: l.date.addingTimeInterval(-4 * 3600), to: l.date).contains(where: { $0.carbs >= 1 && !$0.isFPU }),
+                  !ds.boluses(from: l.date.addingTimeInterval(-3 * 3600), to: l.date).contains(where: { !$0.smb })
+            else { return nil }
             return r
         }
         return v.count >= 24 ? med(v) : nil
@@ -525,7 +530,7 @@ enum IASiteGauge {
         return max(10, 40 - 30 * (thr - e) / 30) // 10 % à 30 points sous le seuil, jamais 0 : le site délivre encore
     }
 
-    static let calcVersion = 15
+    static let calcVersion = 16
     static let endFmt: DateFormatter = {
         let f = DateFormatter(); f.locale = Locale(identifier: "fr_FR"); f.dateFormat = "EEEE d MMM 'à' HH'h'mm"; return f
     }()
@@ -837,7 +842,7 @@ enum IASiteGauge {
         if let c = ratioNow {
             let n = ratioNormal ?? c, r = ratioRel ?? 1
             let pos = c <= 1 ? "côté « marche mieux »" : String(format: "%.0f %% du chemin vers ton max %.2f", min(100, (c - 1) / (aMax - 1) * 100), aMax)
-            lines.append(String(format: "Ratio appliqué par Trio (12 dernières h, glycémie 80 à 160) : %.2f (min %.2f, max %.2f), %@. Habituellement %.2f (%@%.0f %%).",
+            lines.append(String(format: "Ratio appliqué par Trio (à jeun, 12 dernières h, glycémie 80 à 160) : %.2f (min %.2f, max %.2f), %@. Habituellement %.2f (%@%.0f %%).",
                                 c, ds.profile.autosensMin, aMax, pos, n, r >= 1 ? "+" : "", (r - 1) * 100))
         }
         if let a = corrRel {
