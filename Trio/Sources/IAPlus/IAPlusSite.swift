@@ -1318,6 +1318,8 @@ struct IASiteView: View {
             Section {
                 Stepper(String(format: "Usé quand la note passe sous %.0f %%", wornScore), value: $wornScore, in: 0 ... 95, step: 5)
                     .onChange(of: wornScore) { IASiteGauge.wornScore = wornScore; recalcSoon() }
+                Stepper(String(format: "Efficacité jugée mauvaise sous %.0f %% de la normale", wornEff), value: $wornEff, in: 0 ... 95, step: 5)
+                    .onChange(of: wornEff) { IASiteGauge.wornEff = wornEff; recalcSoon() }
                 Stepper(String(format: "Note lissée sur %.0f h", smoothH), value: $smoothH, in: 3 ... 24, step: 1)
                     .onChange(of: smoothH) { IASiteGauge.smoothH = smoothH; recalcSoon() }
                 Stepper(String(format: "Fin du démarrage à %.0f %% d'efficacité", startupEff), value: $startupEff, in: 70 ... 100, step: 5)
