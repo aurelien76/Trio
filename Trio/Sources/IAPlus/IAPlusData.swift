@@ -47,6 +47,8 @@ struct IAProfile {
     var bolusFactor: Double? // pourcentage de bolus recommandé (0-1)
     var peak: Double? // pic d'action (min)
     var curve: String?
+    var autosensMin: Double = 0.7 // réglages Trio (relus, pas recopiés)
+    var autosensMax: Double = 1.2
 
     static func value(_ entries: [IAScheduleEntry], at date: Date) -> Double? {
         guard !entries.isEmpty else { return nil }
@@ -251,6 +253,8 @@ enum IAData {
         if let pr = await fs.retrieveAsync(OpenAPS.Settings.preferences, as: Preferences.self) {
             ds.profile.curve = pr.curve.rawValue
             ds.profile.peak = NSDecimalNumber(decimal: pr.insulinPeakTime).doubleValue
+            ds.profile.autosensMin = NSDecimalNumber(decimal: pr.autosensMin).doubleValue
+            ds.profile.autosensMax = NSDecimalNumber(decimal: pr.autosensMax).doubleValue
         }
 
         // Même date que « Âge de la canule » dans les réglages de la pompe (amorçage de canule mémorisé par MinimedKit)

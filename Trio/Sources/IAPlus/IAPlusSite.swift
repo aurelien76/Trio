@@ -525,7 +525,7 @@ enum IASiteGauge {
         return max(10, 40 - 30 * (thr - e) / 30) // 10 % à 30 points sous le seuil, jamais 0 : le site délivre encore
     }
 
-    static let calcVersion = 14
+    static let calcVersion = 15
     static let endFmt: DateFormatter = {
         let f = DateFormatter(); f.locale = Locale(identifier: "fr_FR"); f.dateFormat = "EEEE d MMM 'à' HH'h'mm"; return f
     }()
@@ -733,6 +733,7 @@ enum IASiteGauge {
         let pastR: [Double] = pastRaw.compactMap { p in trioRatio(ds, p.start.addingTimeInterval(st.hours * 3600), min(p.end, p.start.addingTimeInterval((st.hours + 36) * 3600))) }
         let ratioNormal = pastR.count >= 2 ? med(pastR) : trioRatio(ds, site.addingTimeInterval(curStartH * 3600), min(now, site.addingTimeInterval((curStartH + 24) * 3600)))
         let ratioNow = trioRatio(ds, max(site.addingTimeInterval(curStartH * 3600), now.addingTimeInterval(-12 * 3600)), now)
+        let aMax = max(1.01, ds.profile.autosensMax) // max autosens réglé dans Trio
         let ratioRel: Double? = { guard let n = ratioNormal, n > 0, let c = ratioNow else { return nil }; return c / n }()
         let corrRel = rel(1) // baisse
         let corrDelayRel = rel(2, inverse: true) // délai : plus long = moins bien
@@ -751,7 +752,7 @@ enum IASiteGauge {
             else if let f = fastEff { diag = f < 90 ? "Usure probable" : f >= 95 ? "Déclaration repas" : "Indéterminé"; diagBy = "jeun" }
             // 2 montées ou plus sans aucun repas : usure, quoi que disent les bolus
             if diag != "Usure probable", uamFasting.count >= 2 { diag = "Usure probable"; diagBy = "nuit" }
-            if diag != "Usure probable", let r = ratioRel, r > 1.25 { diag = "Usure probable"; diagBy = "ratio" }
+            if diag != "Usure probable", let c = ratioNow, c > 1 + 0.6 * (aMax - 1) { diag = "Usure probable"; diagBy = "ratio" }
             if diag != "Usure probable", let c = corrRel, c < 75 || (corrDelayRel ?? 100) < 70 || (corrDurRel ?? 100) < 70 {
                 _ = c; diag = "Usure probable"; diagBy = "corrections"
             }
@@ -787,7 +788,7 @@ enum IASiteGauge {
             }
             switch (diag, diagBy) {
             case ("Usure probable", "jeun"): lines.append("Diagnostic : usure probable, l'efficacité baisse aussi à jeun.")
-            case ("Usure probable", "ratio"): lines.append(String(format: "Diagnostic : usure probable, Trio doit pousser %.0f %% d'insuline en plus que d'habitude pour tenir la glycémie.", ((ratioRel ?? 1) - 1) * 100))
+            case ("Usure probable", "ratio"): lines.append(String(format: "Diagnostic : usure probable, Trio applique un ratio %.2f, proche de ton max %.2f : il pousse plus d'insuline pour tenir la glycémie.", ratioNow ?? 1, ds.profile.autosensMax))
             case ("Usure probable", "corrections"): lines.append("Diagnostic : usure probable, tes corrections sans repas agissent moins bien que d'habitude.")
             case ("Usure probable", "nuit"): lines.append(String(format: "Diagnostic : usure probable, %d montées sans aucun repas dans les 4 h avant (souvent la nuit).", uamFasting.count))
             case ("Usure probable", _): lines.append("Diagnostic : usure probable, les bolus de repas font moins baisser que d'habitude.")
@@ -833,9 +834,11 @@ enum IASiteGauge {
         } else {
             lines.append("Efficacité des bolus : pas encore assez de repas (ou d'historique) pour comparer, yoyo compté en entier.")
         }
-        if let r = ratioRel, let n = ratioNormal, let c = ratioNow {
-            lines.append(String(format: "Trio applique un ratio %.2f (habituellement %.2f à glycémie comparable), soit %@%.0f %% : %@", c, n, r >= 1 ? "+" : "", (r - 1) * 100,
-                                r > 1.15 ? "Trio pousse plus d'insuline pour tenir, le site délivre moins bien même si la glycémie reste correcte." : "pas de compensation notable."))
+        if let c = ratioNow {
+            let n = ratioNormal ?? c, r = ratioRel ?? 1
+            let pos = c <= 1 ? "côté « marche mieux »" : String(format: "%.0f %% du chemin vers ton max %.2f", min(100, (c - 1) / (aMax - 1) * 100), aMax)
+            lines.append(String(format: "Ratio appliqué par Trio (12 dernières h, glycémie 80 à 160) : %.2f (min %.2f, max %.2f), %@. Habituellement %.2f (%@%.0f %%).",
+                                c, ds.profile.autosensMin, aMax, pos, n, r >= 1 ? "+" : "", (r - 1) * 100))
         }
         if let a = corrRel {
             lines.append(String(format: "Corrections sans repas (3 dernières) : baisse %.0f %% de l'habitude, commence à baisser après %.0f min (%@), baisse pendant %.0f min (%@).",
@@ -859,8 +862,9 @@ enum IASiteGauge {
             0.5 * sc(a) + 0.25 * sc(corrDelayRel ?? a) + 0.25 * sc(corrDurRel ?? a)
         }
         if let c = sCorr { parts.append((c, 0.35)) }
-        // Trio compense (ratio plus haut que d'habitude) : 100 jusqu'à +5 %, 40 à +30 %, 10 à +50 %
-        let sRatio: Double? = ratioRel.map { r in r <= 1.05 ? 100 : r <= 1.3 ? 100 - 60 * (r - 1.05) / 0.25 : max(10, 40 - 30 * (r - 1.3) / 0.2) }
+        // Ratio appliqué par Trio, sur l'échelle des réglages de chacun (autosens min / max) :
+        // 1 = normal ; sous 1 jusqu'au min = marche mieux (100) ; au-dessus, de 1 jusqu'au max = marche de plus en plus mal (→ 10)
+        let sRatio: Double? = ratioNow.map { r in r <= 1 ? 100 : max(10, 100 - 90 * min(1, (r - 1) / (aMax - 1))) }
         if let r = sRatio { parts.append((r, 0.25)) }
         let perf = parts.reduce(0.0) { $0 + $1.0 * $1.1 } / parts.reduce(0.0) { $0 + $1.1 }
         // Âge : multiplie le reste, 1 jusqu'à la moitié de la durée cible, 0,85 à la cible, 0,7 à 1,5 fois
