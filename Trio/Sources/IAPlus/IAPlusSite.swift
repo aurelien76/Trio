@@ -615,7 +615,7 @@ enum IASiteGauge {
             while h <= min(ageH, maxStartH) {
                 let a = site.addingTimeInterval(max(0, h - 4) * 3600), b = site.addingTimeInterval(h * 3600)
                 if let n = need(ds, a, b) {
-                    let e = ref / n * 100
+                    let e = min(150, ref / n * 100) // sur 4 h un repas pèse lourd : plafonné, indicatif
                     let adj = min(150, e / expected(Int(h)) * 100)
                     startEffNow = e
                     startAdjNow = adj
@@ -675,7 +675,7 @@ enum IASiteGauge {
         if inStartup {
             lines.append(String(format: "Démarrage en cours : il se termine quand l'efficacité revient à %.0f %% de la normale deux heures de suite, au plus tard après %.0f h. Un besoin plus élevé est habituel, ce n'est pas de l'usure.", startupEff, maxStartH))
             if let e = startEffNow {
-                lines.append(String(format: "Efficacité du démarrage (4 dernières heures) : %.0f %% de la normale.", e))
+                lines.append(String(format: "Efficacité du démarrage (4 dernières heures, indicatif, plafonnée à 150) : %.0f %% de la normale. Un repas ou un bolus récent la fait beaucoup varier.", e))
             }
             let badStart = badStartAt != nil
             var startScore = 100.0
@@ -1047,8 +1047,7 @@ struct IASiteGaugeBadge: View {
                         : result?.phase == "Démarrage anormal" ? Color.orange : IASiteGauge.color(result?.score))
                 // Efficacité par rapport à la normale (sinon santé selon l'âge)
                 // Démarrage : sablier + efficacité du démarrage (ou « démarr. »), sur une seule ligne
-                Text(result?.phase == "Démarrage" ? (result?.efficiency.map { "\(Int($0.rounded())) %" } ?? "démarr.")
-                    : (result?.score.map { "\($0) %" } ?? "Site ?")) // même chiffre que « Santé du site » dans la fiche
+                Text(result?.score.map { "\($0) %" } ?? "Site ?") // même chiffre que « Santé du site » dans la fiche, démarrage compris
                     .font(.callout).fontWeight(.bold).fontDesign(.rounded)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
