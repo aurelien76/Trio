@@ -473,6 +473,18 @@ enum IASiteGauge {
         }
     }
 
+    /// Ratio que Trio applique lui-même (autosens / ISF dynamique), médiane sur [a, b], seulement quand la glycémie
+    /// est entre 80 et 160 : avec l'ISF dynamique le ratio dépend de la glycémie, on compare donc à glycémie comparable.
+    /// Un ratio plus haut que d'habitude = Trio doit pousser plus d'insuline pour tenir : le site délivre moins bien,
+    /// même si la glycémie reste correcte.
+    static func trioRatio(_ ds: IADataset, _ a: Date, _ b: Date) -> Double? {
+        let v: [Double] = ds.loops(from: a, to: b).compactMap { l in
+            guard let r = l.sens, r > 0, let g = ds.bg(at: l.date), g >= 80, g <= 160 else { return nil }
+            return r
+        }
+        return v.count >= 24 ? med(v) : nil
+    }
+
     static func mealBolusEff(_ ds: IADataset, _ t: Date) -> Double? {
         let g = ds.glucose(from: t, to: t.addingTimeInterval(3 * 3600))
         guard g.count >= 20, let pk = g.max(by: { $0.value < $1.value }),
@@ -513,7 +525,7 @@ enum IASiteGauge {
         return max(10, 40 - 30 * (thr - e) / 30) // 10 % à 30 points sous le seuil, jamais 0 : le site délivre encore
     }
 
-    static let calcVersion = 13
+    static let calcVersion = 14
     static let endFmt: DateFormatter = {
         let f = DateFormatter(); f.locale = Locale(identifier: "fr_FR"); f.dateFormat = "EEEE d MMM 'à' HH'h'mm"; return f
     }()
@@ -717,6 +729,11 @@ enum IASiteGauge {
                   let c = med(cSeries.suffix(3).map { $0[k] }) else { return nil }
             return min(150, inverse ? (c > 0 ? n / c * 100 : 150) : c / n * 100)
         }
+        // Ratio de Trio : habitude (36 h après le démarrage des sites précédents) contre 12 dernières heures
+        let pastR: [Double] = pastRaw.compactMap { p in trioRatio(ds, p.start.addingTimeInterval(st.hours * 3600), min(p.end, p.start.addingTimeInterval((st.hours + 36) * 3600))) }
+        let ratioNormal = pastR.count >= 2 ? med(pastR) : trioRatio(ds, site.addingTimeInterval(curStartH * 3600), min(now, site.addingTimeInterval((curStartH + 24) * 3600)))
+        let ratioNow = trioRatio(ds, max(site.addingTimeInterval(curStartH * 3600), now.addingTimeInterval(-12 * 3600)), now)
+        let ratioRel: Double? = { guard let n = ratioNormal, n > 0, let c = ratioNow else { return nil }; return c / n }()
         let corrRel = rel(1) // baisse
         let corrDelayRel = rel(2, inverse: true) // délai : plus long = moins bien
         let corrDurRel = rel(3) // durée : plus courte = moins bien
@@ -734,6 +751,7 @@ enum IASiteGauge {
             else if let f = fastEff { diag = f < 90 ? "Usure probable" : f >= 95 ? "Déclaration repas" : "Indéterminé"; diagBy = "jeun" }
             // 2 montées ou plus sans aucun repas : usure, quoi que disent les bolus
             if diag != "Usure probable", uamFasting.count >= 2 { diag = "Usure probable"; diagBy = "nuit" }
+            if diag != "Usure probable", let r = ratioRel, r > 1.25 { diag = "Usure probable"; diagBy = "ratio" }
             if diag != "Usure probable", let c = corrRel, c < 75 || (corrDelayRel ?? 100) < 70 || (corrDurRel ?? 100) < 70 {
                 _ = c; diag = "Usure probable"; diagBy = "corrections"
             }
@@ -769,6 +787,7 @@ enum IASiteGauge {
             }
             switch (diag, diagBy) {
             case ("Usure probable", "jeun"): lines.append("Diagnostic : usure probable, l'efficacité baisse aussi à jeun.")
+            case ("Usure probable", "ratio"): lines.append(String(format: "Diagnostic : usure probable, Trio doit pousser %.0f %% d'insuline en plus que d'habitude pour tenir la glycémie.", ((ratioRel ?? 1) - 1) * 100))
             case ("Usure probable", "corrections"): lines.append("Diagnostic : usure probable, tes corrections sans repas agissent moins bien que d'habitude.")
             case ("Usure probable", "nuit"): lines.append(String(format: "Diagnostic : usure probable, %d montées sans aucun repas dans les 4 h avant (souvent la nuit).", uamFasting.count))
             case ("Usure probable", _): lines.append("Diagnostic : usure probable, les bolus de repas font moins baisser que d'habitude.")
@@ -814,6 +833,10 @@ enum IASiteGauge {
         } else {
             lines.append("Efficacité des bolus : pas encore assez de repas (ou d'historique) pour comparer, yoyo compté en entier.")
         }
+        if let r = ratioRel, let n = ratioNormal, let c = ratioNow {
+            lines.append(String(format: "Trio applique un ratio %.2f (habituellement %.2f à glycémie comparable), soit %@%.0f %% : %@", c, n, r >= 1 ? "+" : "", (r - 1) * 100,
+                                r > 1.15 ? "Trio pousse plus d'insuline pour tenir, le site délivre moins bien même si la glycémie reste correcte." : "pas de compensation notable."))
+        }
         if let a = corrRel {
             lines.append(String(format: "Corrections sans repas (3 dernières) : baisse %.0f %% de l'habitude, commence à baisser après %.0f min (%@), baisse pendant %.0f min (%@).",
                                 a, corrDelay ?? 0, corrDelayRel.map { $0 >= 95 ? "normal" : $0 >= 75 ? "un peu lent" : "lent" } ?? "?",
@@ -836,13 +859,16 @@ enum IASiteGauge {
             0.5 * sc(a) + 0.25 * sc(corrDelayRel ?? a) + 0.25 * sc(corrDurRel ?? a)
         }
         if let c = sCorr { parts.append((c, 0.35)) }
+        // Trio compense (ratio plus haut que d'habitude) : 100 jusqu'à +5 %, 40 à +30 %, 10 à +50 %
+        let sRatio: Double? = ratioRel.map { r in r <= 1.05 ? 100 : r <= 1.3 ? 100 - 60 * (r - 1.05) / 0.25 : max(10, 40 - 30 * (r - 1.3) / 0.2) }
+        if let r = sRatio { parts.append((r, 0.25)) }
         let perf = parts.reduce(0.0) { $0 + $1.0 * $1.1 } / parts.reduce(0.0) { $0 + $1.1 }
         // Âge : multiplie le reste, 1 jusqu'à la moitié de la durée cible, 0,85 à la cible, 0,7 à 1,5 fois
         let n = nominalH
         let ageF = ageH <= 0.5 * n ? 1 : max(0.6, 1 - 0.15 * (ageH - 0.5 * n) / (0.5 * n))
         health = max(10, perf * ageF)
         lines.append(String(format: "Note = performance %.0f %% × âge %.2f = %.0f %%. Performance : %@montées sans repas %.0f, efficacité %.0f, yoyo %.0f.",
-                            perf, ageF, health, (sFast.map { String(format: "à jeun %.0f, ", $0) } ?? "") + (sCorr.map { String(format: "corrections sans repas %.0f, ", $0) } ?? ""), sUam, sEff, sYoyo))
+                            perf, ageF, health, (sRatio.map { String(format: "compensation Trio %.0f, ", $0) } ?? "") + (sFast.map { String(format: "à jeun %.0f, ", $0) } ?? "") + (sCorr.map { String(format: "corrections sans repas %.0f, ", $0) } ?? ""), sUam, sEff, sYoyo))
 
         // Note affichée : calcul toutes les heures, moyenne pondérée des dernières heures (les plus récentes pèsent plus),
         // et jamais de remontée sur un même site (seul un changement remet à 100 %).
