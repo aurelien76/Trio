@@ -307,6 +307,12 @@ enum IASiteGauge {
     }
 
     /// Démarrage anormal : efficacité corrigée (par rapport à un démarrage habituel à la même heure) sous ce %, 2 heures de suite
+    /// Seuil d'usure sur la note globale (%) : sous ce seuil, le site est « usé, à changer »
+    static var wornScore: Double {
+        get { UserDefaults.standard.object(forKey: "iaplus.site.wornScore") as? Double ?? 40 }
+        set { UserDefaults.standard.set(newValue, forKey: "iaplus.site.wornScore") }
+    }
+
     /// Lissage de la note : moyenne pondérée des calculs horaires sur cette durée (heures)
     static var smoothH: Double {
         get { UserDefaults.standard.object(forKey: "iaplus.site.smoothH") as? Double ?? 6 }
@@ -679,7 +685,7 @@ enum IASiteGauge {
                 }
             }
             var r = IASiteGaugeResult(score: Int(startScore.rounded()), site: site, source: source, ageH: ageH, lifeH: nomH, needRise: nil, cvRecent: nil,
-                                      cvDay1: nil, computedAt: now, lines: lines, phase: badStart ? (startScore <= 40 ? "Usé" : "Démarrage anormal") : "Démarrage", startupH: st.hours,
+                                      cvDay1: nil, computedAt: now, lines: lines, phase: badStart ? (startScore <= wornScore ? "Usé" : "Démarrage anormal") : "Démarrage", startupH: st.hours,
                                       startupExcess: st.excess, wearSites: nil, remainingH: badStart && startScore <= 40 ? 0 : nil)
             r.wornEff = thr
             r.refSites = refSites
@@ -884,7 +890,7 @@ enum IASiteGauge {
         // Remise à zéro si un réglage change, pour que le nouveau réglage s'applique.
         let rawHealth = health
         let win = smoothH
-        let sig = String(format: "%.0f-%.0f-%.0f-%d", thr, startupEff, win, calcVersion)
+        let sig = String(format: "%.0f-%.0f-%.0f-%.0f-%d", thr, wornScore, startupEff, win, calcVersion)
         let histKey = "iaplus.site.healthHist"
         var pts: [[Double]] = []
         var shownPrev: Double?
@@ -913,37 +919,38 @@ enum IASiteGauge {
         // Fin estimée : la note descend-elle vers 40 % (usé) au rythme de la tendance d'efficacité ?
         var remaining: Double?
         var endWhy = ""
-        // Pente des calculs horaires (note brute) : si elle baisse, on projette jusqu'à 40 %
-        if pts.count >= 3, health > 40 {
+        let ws = wornScore // seuil d'usure réglé sur la note globale
+        // Pente des calculs horaires (note brute) : si elle baisse, on projette jusqu'au seuil d'usure de la note
+        if pts.count >= 3, health > ws {
             let xs = pts.map { ($0[0] - pts[0][0]) / 3600 }, ys = pts.map { $0[1] }
             let mx = xs.reduce(0, +) / Double(xs.count), my = ys.reduce(0, +) / Double(ys.count)
             let den = zip(xs, xs).reduce(0.0) { $0 + ($1.0 - mx) * ($1.1 - mx) }
             if den > 0 {
                 let slopeH = zip(xs, ys).reduce(0.0) { $0 + ($1.0 - mx) * ($1.1 - my) } / den
-                if slopeH < -0.05 { remaining = min(240, (health - 40) / -slopeH); endWhy = "selon la baisse des derniers calculs horaires" }
+                if slopeH < -0.05 { remaining = min(240, (health - ws) / -slopeH); endWhy = "selon la baisse des derniers calculs horaires" }
             }
         }
-        if remaining == nil, let e = effNow, let sl, sl < -0.2, health > 40 {
+        if remaining == nil, let e = effNow, let sl, sl < -0.2, health > ws {
             let rate = (hOf(e) - hOf(e + sl)) * 0.35 * ageF // l'efficacité ne pèse qu'une partie de la note
-            if rate > 0.05 { remaining = min(240, (health - 40) / rate); endWhy = "selon la baisse d'efficacité actuelle" }
+            if rate > 0.05 { remaining = min(240, (health - ws) / rate); endWhy = "selon la baisse d'efficacité actuelle" }
         }
         // Sinon : l'âge continue de faire baisser la note (facteur ×0,85 à la cible, ×0,7 à 1,5 fois)
-        if remaining == nil, health > 40, perf * 0.6 < 40 {
-            let target = 40 / max(1, perf) // facteur d'âge qui donnerait 40 %
+        if remaining == nil, health > ws, perf * 0.6 < ws {
+            let target = ws / max(1, perf) // facteur d'âge qui donnerait le seuil
             let hAt = target >= 0.85 ? 0.5 * n + (1 - target) / 0.15 * 0.5 * n : n + (0.85 - target) / 0.15 * 0.5 * n
             if hAt > ageH { remaining = min(240, hAt - ageH); endWhy = "avec l'âge du site, à performance égale" }
         }
-        if remaining == nil, health > 40 {
+        if remaining == nil, health > ws {
             let reached = past.compactMap(\.hoursToWorn)
             if reached.count >= 2, let m = med(reached), m > ageH { remaining = m - ageH; endWhy = "selon la durée de tes sites précédents" }
         }
         _ = etaEff
         let yoyoWorn = (yHealth ?? 100) <= 40
         _ = yoyoWorn
-        let worn = health <= 40
+        let worn = health <= ws
         if worn {
             lines.append(yoyoWorn ? "Trop de yoyo après les repas : site probablement usé, à changer."
-                : "Site usé (note à 40 % ou moins) : à changer.")
+                : String(format: "Site usé (note à %.0f %% ou moins) : à changer.", ws))
         } else if let rem = remaining {
             lines.append(String(format: "Fin estimée dans environ %@ (vers le %@), %@.", fmt(rem),
                                 IAFormat.dayTime.string(from: now.addingTimeInterval(rem * 3600)), endWhy))
@@ -1112,6 +1119,7 @@ struct IASiteView: View {
     @State private var alertOn = IASiteAlertSettings.enabled
     @State private var pct = IASiteAlertSettings.thresholdPct
     @State private var wornEff = IASiteGauge.wornEff
+    @State private var wornScore = IASiteGauge.wornScore
     @State private var nominalH = IASiteGauge.nominalH
     @State private var recalcTask: Task<Void, Never>?
     @State private var smoothH = IASiteGauge.smoothH
@@ -1227,11 +1235,11 @@ struct IASiteView: View {
             Section {
                 NavigationLink {
                     IASiteParamDetail(title: "Santé globale", unit: "%", points: gauge?.healthSeries ?? [], domain: 0 ... 100,
-                                      lines: [("Usé", 40, .red)], projection: projection(),
+                                      lines: [("Usé", IASiteGauge.wornScore, .red)], projection: projection(),
                                       text: "Note = performance × âge, lissée et sans remontée après le démarrage. Avant la dernière mesure, l'historique est reconstruit à partir de l'efficacité seule (approximation). En pointillé : projection jusqu'à la fin estimée.")
                 } label: {
                     IASiteCursor(title: "Santé globale", value: gauge?.score.map { Double($0) }, domain: 0 ... 100,
-                                 zones: [(40, .red), (70, .orange), (100, .green)], center: nil,
+                                 zones: [(IASiteGauge.wornScore, .red), (max(IASiteGauge.wornScore, 70), .orange), (100, .green)], center: nil,
                                  valueText: gauge?.score.map { "\($0) %" } ?? "?",
                                  detail: remainingText(), big: true)
                 }
@@ -1308,8 +1316,8 @@ struct IASiteView: View {
             }
 
             Section {
-                Stepper(String(format: "Usé quand l'efficacité passe sous %.0f %% de la normale", wornEff), value: $wornEff, in: 0 ... 95, step: 5)
-                    .onChange(of: wornEff) { IASiteGauge.wornEff = wornEff; recalcSoon() }
+                Stepper(String(format: "Usé quand la note passe sous %.0f %%", wornScore), value: $wornScore, in: 0 ... 95, step: 5)
+                    .onChange(of: wornScore) { IASiteGauge.wornScore = wornScore; recalcSoon() }
                 Stepper(String(format: "Note lissée sur %.0f h", smoothH), value: $smoothH, in: 3 ... 24, step: 1)
                     .onChange(of: smoothH) { IASiteGauge.smoothH = smoothH; recalcSoon() }
                 Stepper(String(format: "Fin du démarrage à %.0f %% d'efficacité", startupEff), value: $startupEff, in: 70 ... 100, step: 5)
