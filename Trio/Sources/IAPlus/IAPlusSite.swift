@@ -1308,13 +1308,13 @@ struct IASiteView: View {
             }
 
             Section {
-                Stepper(String(format: "Usé quand l'efficacité passe sous %.0f %% de la normale", wornEff), value: $wornEff, in: 50 ... 95, step: 5)
+                Stepper(String(format: "Usé quand l'efficacité passe sous %.0f %% de la normale", wornEff), value: $wornEff, in: 0 ... 95, step: 5)
                     .onChange(of: wornEff) { IASiteGauge.wornEff = wornEff; recalcSoon() }
                 Stepper(String(format: "Note lissée sur %.0f h", smoothH), value: $smoothH, in: 3 ... 24, step: 1)
                     .onChange(of: smoothH) { IASiteGauge.smoothH = smoothH; recalcSoon() }
                 Stepper(String(format: "Fin du démarrage à %.0f %% d'efficacité", startupEff), value: $startupEff, in: 70 ... 100, step: 5)
                     .onChange(of: startupEff) { IASiteGauge.startupEff = startupEff; recalcSoon() }
-                Stepper(String(format: "Démarrage anormal sous %.0f %%", startupBadEff), value: $startupBadEff, in: 50 ... 95, step: 5)
+                Stepper(String(format: "Démarrage anormal sous %.0f %%", startupBadEff), value: $startupBadEff, in: 0 ... 95, step: 5)
                     .onChange(of: startupBadEff) { IASiteGauge.startupBadEff = startupBadEff; recalcSoon() }
                 HStack {
                     Text(refreshing ? "Recalcul en cours…" : "Note, fin estimée et sites précédents recalculés à chaque changement")
