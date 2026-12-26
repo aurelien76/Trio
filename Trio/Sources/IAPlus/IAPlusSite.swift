@@ -137,6 +137,9 @@ struct IASiteGaugeResult: Codable {
     var bolusEffRel: Double? = nil // efficacité des bolus de repas vs habitude (%)
     var bolusEffSeries: [[Double]]? = nil // [heure du repas, % de la baisse attendue]
     var yoyoWeight: Double? = nil
+    var trioRatio: Double? = nil // ratio autosens / ISF dynamique appliqué par Trio, à jeun, 12 h
+    var trioRatioMin: Double? = nil
+    var trioRatioMax: Double? = nil
     var v: Int? = nil // version du calcul : un résultat d'une version antérieure est refait tout de suite
 }
 
@@ -536,7 +539,7 @@ enum IASiteGauge {
         return max(10, 40 - 30 * (thr - e) / 30) // 10 % à 30 points sous le seuil, jamais 0 : le site délivre encore
     }
 
-    static let calcVersion = 16
+    static let calcVersion = 17
     static let endFmt: DateFormatter = {
         let f = DateFormatter(); f.locale = Locale(identifier: "fr_FR"); f.dateFormat = "EEEE d MMM 'à' HH'h'mm"; return f
     }()
@@ -1011,6 +1014,9 @@ enum IASiteGauge {
         r.bolusEffSeries = bNormal.map { n in bSeries.map { [$0[0], $0[1] / n * 100] } } ?? []
         r.yoyoWeight = yWeight
         r.effHealthNow = effH
+        r.trioRatio = ratioNow
+        r.trioRatioMin = ds.profile.autosensMin
+        r.trioRatioMax = ds.profile.autosensMax
         r.v = calcVersion
         last = r
         return r
@@ -1288,6 +1294,13 @@ struct IASiteView: View {
                                          + (w < 1 ? String(format: " · compté à %.0f %% (bolus efficaces)", w * 100) : "")
                                  } ?? "pas encore 2 repas exploitables")
                 }
+                // Autosens / ISF dynamique de Trio, sur l'échelle de tes réglages (1 = normal)
+                let rMin = min(0.99, gauge?.trioRatioMin ?? 0.7), rMax = max(1.01, gauge?.trioRatioMax ?? 1.2)
+                IASiteCursor(title: "Compensation de Trio (autosens)", value: gauge?.trioRatio.map { min(max($0, rMin), rMax) }, domain: rMin ... rMax,
+                             zones: [(1, .green), (1 + 0.6 * (rMax - 1), .orange), (rMax, .red)], center: 1,
+                             valueText: gauge?.trioRatio.map { String(format: "%.2f", $0) } ?? "?",
+                             detail: gauge?.trioRatio != nil ? String(format: "à jeun, glycémie 80 à 160 · min %.2f, max %.2f", rMin, rMax)
+                                 : "pas assez de mesures à jeun entre 80 et 160 sur 12 h")
                 NavigationLink {
                     IASiteParamDetail(title: "Efficacité des bolus", unit: "%", points: gauge?.bolusEffSeries ?? [], domain: 0 ... 250,
                                       lines: [("Habitude", 100, .secondary), ("Faible", 75, .red)], projection: nil,
