@@ -96,7 +96,7 @@ enum IABatteryTimer {
 
     static func detectOn(_ k: IABatteryKind) -> Bool { UserDefaults.standard.object(forKey: key(k, "detect")) as? Bool ?? true }
     static func setDetectOn(_ k: IABatteryKind, _ v: Bool) { UserDefaults.standard.set(v, forKey: key(k, "detect")); settingsChanged(k) }
-    static func detectPts(_ k: IABatteryKind) -> Int { int(k, "detectPts", 6) }
+    static func detectPts(_ k: IABatteryKind) -> Int { int(k, "detectPts", k == .riley ? 15 : 6) } // OrangeLink : % plat qui oscille, seuil plus haut
     private static func jump0(_ k: IABatteryKind) -> Int { detectPts(k) }
     private static var detectCache: [String: [Date]] = [:]
     static func setDetectPts(_ k: IABatteryKind, _ v: Int) { setInt(k, "detectPts", v) }
@@ -123,7 +123,7 @@ enum IABatteryTimer {
             while j < i, pts[j].date < t.addingTimeInterval(-6 * 3600) { j += 1 }
             if e < i { e = i }
             while e + 1 < pts.count, pts[e + 1].date <= t.addingTimeInterval(2 * 3600) { e += 1 }
-            if let l = out.last, t.timeIntervalSince(l) < 12 * 3600 { continue }
+            if let l = out.last, t.timeIntervalSince(l) < (k == .riley ? 24 : 12) * 3600 { continue }
             let before = pts[j ..< i].map(\.percent)
             let after = pts[i ... e].map(\.percent)
             guard before.count >= 3, after.count >= 3, let lo = before.min(), let med = median(after),
@@ -160,12 +160,19 @@ enum IABatteryTimer {
             }
             dedup.append(x)
         }
-        guard dedup.count >= 2 else { return [] }
+        guard dedup.count >= 2 else {
+            UserDefaults.standard.removeObject(forKey: key(k, "learnedMed"))
+            return []
+        }
         let spans = (1 ..< dedup.count).map { Span(from: dedup[$0 - 1].0, to: dedup[$0].0, auto: dedup[$0 - 1].1) }
-            .filter { $0.days >= 0.5 }
+            .filter { $0.days >= 1 } // une charge de moins d'un jour = fausse détection
         if let m = median(spans.map(\.days)), spans.count >= 2 {
             UserDefaults.standard.set(m, forKey: key(k, "learnedMed"))
             UserDefaults.standard.set(spans.count, forKey: key(k, "learnedN"))
+        } else {
+            // pas assez de vraies charges : on oublie l'ancienne durée apprise (réglages par défaut 3 j / 5 j)
+            UserDefaults.standard.removeObject(forKey: key(k, "learnedMed"))
+            UserDefaults.standard.removeObject(forKey: key(k, "learnedN"))
         }
         return spans
     }
@@ -437,6 +444,14 @@ struct IABatteryTimerSection: View {
                     Button("Je viens de la recharger") {
                         IABatteryTimer.recharged(kind)
                         Task { await load(); onChange() }
+                    }
+                    if kind == .riley {
+                        Button("Même date que la pile de la pompe") {
+                            Task {
+                                if let d = await IABatteryTimer.chargeDate(.pump) { IABatteryTimer.recharged(.riley, at: d) }
+                                await load(); onChange()
+                            }
+                        }
                     }
                     DatePicker("Ou rechargée le", selection: $pickDate, in: ...Date())
                     Button("Noter cette date") {
