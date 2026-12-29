@@ -1060,7 +1060,12 @@ struct IASiteGaugeBadge: View {
                 // Posé depuis X j (se met à jour seul) ; « à changer » si usé
                 if let site = result?.site {
                     let worn = result?.phase == "Usé"
-                    Text(worn ? "à changer" : IASiteGauge.fmt(Date().timeIntervalSince(site) / 3600))
+                    // « 3.3/1.0 j » : âge / durée restante estimée (recalée depuis le dernier calcul)
+                    let age = Date().timeIntervalSince(site) / 3600
+                    let rem = result.flatMap { r in r.remainingH.map { max(0, $0 - Date().timeIntervalSince(r.computedAt) / 3600) } }
+                    let txt = rem.map { r in age >= 24 && r >= 24 ? String(format: "%.1f/%.1f j", age / 24, r / 24)
+                        : "\(IASiteGauge.fmt(age))/\(IASiteGauge.fmt(r))" } ?? IASiteGauge.fmt(age)
+                    Text(worn ? "à changer" : (result?.phase == "Démarrage" ? IASiteGauge.fmt(age) : txt))
                         .font(.caption).bold()
                         .foregroundStyle(worn ? Color.red : Color.secondary)
                 }

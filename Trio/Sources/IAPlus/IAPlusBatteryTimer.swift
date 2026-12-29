@@ -190,7 +190,8 @@ enum IABatteryTimer {
         }
         let spans = (1 ..< dedup.count).map { Span(from: dedup[$0 - 1].0, to: dedup[$0].0, auto: dedup[$0 - 1].1) }
             .filter { $0.days >= 1 } // une charge de moins d'un jour = fausse détection
-        if let m = median(spans.map(\.days)), spans.count >= 2 {
+        // Au moins 3 vraies charges pour apprendre (2 charges, souvent faussées par une détection, ne suffisent pas)
+        if let m = median(spans.map(\.days)), spans.count >= 3 {
             UserDefaults.standard.set(m, forKey: key(k, "learnedMed"))
             UserDefaults.standard.set(spans.count, forKey: key(k, "learnedN"))
         } else {
@@ -470,7 +471,7 @@ struct IABatteryTimerSection: View {
                             Text(String(format: "Selon ta durée habituelle de %.1f jours (%d charges).", m, IABatteryTimer.learnedCount(kind)))
                                 .font(.caption).foregroundStyle(.secondary)
                         } else {
-                            Text("La fin de charge sera estimée dès 2 charges complètes connues.").font(.caption).foregroundStyle(.secondary)
+                            Text("La fin de charge sera estimée dès 3 charges complètes connues (en attendant : seuils fixes ci-dessous).").font(.caption).foregroundStyle(.secondary)
                         }
                     } else {
                         Text("Pas encore de recharge notée. Appuie sur le bouton ci-dessous après la prochaine recharge.")
