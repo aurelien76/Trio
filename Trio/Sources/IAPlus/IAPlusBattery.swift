@@ -117,7 +117,8 @@ enum IABatteryMarkers {
     }
 
     static func add(_ k: IABatteryKind, _ d: Date = Date()) {
-        UserDefaults.standard.set((dates(k) + [d]).map(\.timeIntervalSince1970), forKey: k.markerKey)
+        // La date notée devient la dernière recharge : les dates notées plus tard sont retirées
+        UserDefaults.standard.set((dates(k).filter { $0 < d } + [d]).map(\.timeIntervalSince1970), forKey: k.markerKey)
     }
 }
 
