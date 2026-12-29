@@ -156,7 +156,12 @@ enum IABatteryTimer {
         let detected = await detectedRecharges(k).last
         // Le début de segment de l'analyse % n'est plus utilisé : avec une pile régulée (% presque plat),
         // la moindre variation le remettait à zéro (« 0.0 j »). Seules une vraie remontée ou une date notée comptent.
-        return [manual, detected].compactMap { $0 }.max()
+        // Une date notée à la main l'emporte : une détection ne compte que si elle arrive plus de 24 h après
+        if let m = manual {
+            if let d = detected, d.timeIntervalSince(m) > 24 * 3600 { return d }
+            return m
+        }
+        return detected
     }
 
     struct Span { let from: Date; let to: Date; let auto: Bool
@@ -166,8 +171,10 @@ enum IABatteryTimer {
     /// Durées des charges précédentes : recharges notées et détectées, y compris dans le passé
     static func previousDurations(_ k: IABatteryKind) async -> [Span] {
         if src(k) != k { return await previousDurations(src(k)) }
-        var starts: [(Date, Bool)] = IABatteryMarkers.dates(k).map { ($0, false) }
-        starts += await detectedRecharges(k).map { ($0, true) }
+        let manuals = IABatteryMarkers.dates(k)
+        var starts: [(Date, Bool)] = manuals.map { ($0, false) }
+        // détections dans les 24 h qui suivent une date notée à la main : ignorées (la date notée l'emporte)
+        starts += await detectedRecharges(k).filter { d in !manuals.contains { d >= $0 && d.timeIntervalSince($0) <= 24 * 3600 } }.map { ($0, true) }
         starts.sort { $0.0 < $1.0 }
         var dedup: [(Date, Bool)] = []
         for x in starts {
