@@ -362,6 +362,7 @@ struct IARileyBatteryBadge: View {
         let r = await IABattery.load(.riley)
         days = r.eta10.map { max(0, $0.timeIntervalSinceNow / 86400) }
         timerOn = IABatteryTimer.isOn(.riley)
+        if timerOn { _ = await IABatteryTimer.previousDurations(.riley) } // remet à jour la durée apprise (sinon ancienne valeur)
         if timerOn, let c = await IABatteryTimer.chargeDate(.riley) {
             timerAge = Date().timeIntervalSince(c) / 86400
         } else {
