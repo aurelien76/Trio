@@ -134,8 +134,16 @@ enum IABatteryTimer {
         return out
     }
 
+    /// OrangeLink : suivre les recharges de la pile de la pompe (mêmes piles, changées ensemble).
+    /// Par défaut en mode rechargeable, car le % de l'OrangeLink oscille (70 ↔ 90) et fausse la détection.
+    static func followPump() -> Bool { UserDefaults.standard.object(forKey: key(.riley, "followPump")) as? Bool ?? pumpTypeIsRechargeable }
+    static func setFollowPump(_ v: Bool) { UserDefaults.standard.set(v, forKey: key(.riley, "followPump")); settingsChanged(.riley) }
+    /// Source des recharges et durées : la pompe si l'OrangeLink la suit
+    static func src(_ k: IABatteryKind) -> IABatteryKind { k == .riley && followPump() ? .pump : k }
+
     /// Date de la dernière recharge : notée à la main, détectée dans l'historique, ou remontée de l'OrangeLink
     static func chargeDate(_ k: IABatteryKind) async -> Date? {
+        if src(k) != k { return await chargeDate(src(k)) }
         let manual = IABatteryMarkers.dates(k).last
         let detected = await detectedRecharges(k).last
         // Le début de segment de l'analyse % n'est plus utilisé : avec une pile régulée (% presque plat),
@@ -149,6 +157,7 @@ enum IABatteryTimer {
 
     /// Durées des charges précédentes : recharges notées et détectées, y compris dans le passé
     static func previousDurations(_ k: IABatteryKind) async -> [Span] {
+        if src(k) != k { return await previousDurations(src(k)) }
         var starts: [(Date, Bool)] = IABatteryMarkers.dates(k).map { ($0, false) }
         starts += await detectedRecharges(k).map { ($0, true) }
         starts.sort { $0.0 < $1.0 }
@@ -183,11 +192,11 @@ enum IABatteryTimer {
     static func setAutoOn(_ k: IABatteryKind, _ v: Bool) { UserDefaults.standard.set(v, forKey: key(k, "auto")); settingsChanged(k) }
     /// Durée médiane apprise des charges (au moins 2 charges complètes)
     static func learnedMedian(_ k: IABatteryKind) -> Double? {
-        let m = UserDefaults.standard.double(forKey: key(k, "learnedMed"))
+        let m = UserDefaults.standard.double(forKey: key(src(k), "learnedMed"))
         return m > 0 ? m : nil
     }
 
-    static func learnedCount(_ k: IABatteryKind) -> Int { UserDefaults.standard.integer(forKey: key(k, "learnedN")) }
+    static func learnedCount(_ k: IABatteryKind) -> Int { UserDefaults.standard.integer(forKey: key(src(k), "learnedN")) }
     /// Vert jusqu'à 70 % de la durée habituelle, rouge dès 90 %, rappel dès 80 %
     static func effGreen(_ k: IABatteryKind) -> Double { autoOn(k) ? learnedMedian(k).map { $0 * 0.7 } ?? Double(greenDays(k)) : Double(greenDays(k)) }
     static func effRed(_ k: IABatteryKind) -> Double { autoOn(k) ? learnedMedian(k).map { $0 * 0.9 } ?? Double(redDays(k)) : Double(redDays(k)) }
@@ -379,6 +388,7 @@ struct IABatteryTimerSection: View {
     @State private var auto = true
     @State private var detect = true
     @State private var detectPts = 6
+    @State private var follow = false
     @State private var dropOn = true
     @State private var dropPts = 5
     @State private var drop: IABatteryTimer.DropState?
@@ -403,6 +413,15 @@ struct IABatteryTimerSection: View {
                 Text(kind == .pump
                     ? "Les piles Li-ion 1,5 V rechargeables gardent la même tension jusqu'au bout puis s'arrêtent net : le pourcentage reste bloqué vers 50 % et l'alerte de pile faible de la pompe n'arrive pas. En suivi en jours, Trio IA+ compte le temps depuis la recharge. Le type Alcaline / Lithium des réglages de la pompe reste celui de Trio."
                     : "Le pourcentage de l'OrangeLink est réel. Le suivi en jours ajoute les couleurs et rappels selon le temps depuis la recharge (détectée quand le niveau remonte, ou notée à la main).")
+            }
+
+            if on, kind == .riley {
+                Section {
+                    Toggle("Mêmes recharges que la pile de la pompe", isOn: $follow)
+                        .onChange(of: follow) { if loaded { IABatteryTimer.setFollowPump(follow); Task { await load(); onChange() } } }
+                } footer: {
+                    Text("Activé : l'OrangeLink reprend la date de recharge, les durées et les seuils appris de la pile de la pompe (piles changées ensemble). Conseillé avec des piles régulées : le % de l'OrangeLink oscille et donne de fausses recharges.")
+                }
             }
 
             if on {
@@ -445,7 +464,7 @@ struct IABatteryTimerSection: View {
                         IABatteryTimer.recharged(kind)
                         Task { await load(); onChange() }
                     }
-                    if kind == .riley {
+                    if kind == .riley, !follow {
                         Button("Même date que la pile de la pompe") {
                             Task {
                                 if let d = await IABatteryTimer.chargeDate(.pump) { IABatteryTimer.recharged(.riley, at: d) }
@@ -460,6 +479,7 @@ struct IABatteryTimerSection: View {
                     }
                 }
 
+                if !(kind == .riley && follow) {
                 Section {
                     Toggle("Retrouver les recharges dans l'historique", isOn: $detect)
                         .onChange(of: detect) { if loaded { IABatteryTimer.setDetectOn(kind, detect); Task { await load() } } }
@@ -482,6 +502,7 @@ struct IABatteryTimerSection: View {
                     }
                 } header: { Text("Charges précédentes") } footer: {
                     Text("Les recharges passées sont retrouvées dans l'historique de la pile (90 jours) : une pile régulée remise en charge remonte de quelques points. « Détectée » = trouvée automatiquement, à vérifier. Une date notée à la main l'emporte toujours.")
+                }
                 }
 
                 Section {
@@ -577,6 +598,7 @@ struct IABatteryTimerSection: View {
         durations = await IABatteryTimer.previousDurations(kind)
         auto = IABatteryTimer.autoOn(kind)
         detect = IABatteryTimer.detectOn(kind)
+        follow = IABatteryTimer.followPump()
         detectPts = IABatteryTimer.detectPts(kind)
         dropOn = IABatteryTimer.dropOn()
         dropPts = IABatteryTimer.dropPts()

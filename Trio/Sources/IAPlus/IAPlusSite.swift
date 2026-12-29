@@ -539,7 +539,7 @@ enum IASiteGauge {
         return max(10, 40 - 30 * (thr - e) / 30) // 10 % à 30 points sous le seuil, jamais 0 : le site délivre encore
     }
 
-    static let calcVersion = 17
+    static let calcVersion = 18
     static let endFmt: DateFormatter = {
         let f = DateFormatter(); f.locale = Locale(identifier: "fr_FR"); f.dateFormat = "EEEE d MMM 'à' HH'h'mm"; return f
     }()
@@ -937,8 +937,8 @@ enum IASiteGauge {
             let rate = (hOf(e) - hOf(e + sl)) * 0.35 * ageF // l'efficacité ne pèse qu'une partie de la note
             if rate > 0.05 { remaining = min(240, (health - ws) / rate); endWhy = "selon la baisse d'efficacité actuelle" }
         }
-        // Sinon : l'âge continue de faire baisser la note (facteur ×0,85 à la cible, ×0,7 à 1,5 fois)
-        if remaining == nil, health > ws, perf * 0.6 < ws {
+        // Sinon : l'âge continue de faire baisser la note (projection sans plancher : −0,15 par demi-cible)
+        if remaining == nil, health > ws {
             let target = ws / max(1, perf) // facteur d'âge qui donnerait le seuil
             let hAt = target >= 0.85 ? 0.5 * n + (1 - target) / 0.15 * 0.5 * n : n + (0.85 - target) / 0.15 * 0.5 * n
             if hAt > ageH { remaining = min(240, hAt - ageH); endWhy = "avec l'âge du site, à performance égale" }
@@ -946,6 +946,11 @@ enum IASiteGauge {
         if remaining == nil, health > ws {
             let reached = past.compactMap(\.hoursToWorn)
             if reached.count >= 2, let m = med(reached), m > ageH { remaining = m - ageH; endWhy = "selon la durée de tes sites précédents" }
+        }
+        // Un site ne s'améliore pas avec le temps : jamais de fin au-delà de 1,5 fois la cible
+        if !(health <= ws) {
+            let cap = max(0, 1.5 * n - ageH)
+            if remaining == nil || remaining! > cap { remaining = cap; endWhy = "au plus tard à 1,5 fois la durée cible" }
         }
         _ = etaEff
         let yoyoWorn = (yHealth ?? 100) <= 40
