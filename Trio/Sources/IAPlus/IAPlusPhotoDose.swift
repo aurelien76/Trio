@@ -268,6 +268,9 @@ struct CarbAISettingsView: View {
     @State private var doseEnabled = InsulinAISettings.enabled
     @State private var dosePct = InsulinAISettings.maxPercent
     @State private var doseNotes = InsulinAISettings.userNotes
+    @State private var calibOn = IAPhotoCalib.enabled
+    @State private var calibAuto = IAPhotoCalib.auto
+    @State private var calibManual = IAPhotoCalib.manual
 
     var body: some View {
         Form {
@@ -301,6 +304,33 @@ struct CarbAISettingsView: View {
                     .onChange(of: mealNote) { IAMealNote.enabled = mealNote }
             } header: { Text("Repas") } footer: {
                 Text("Les aliments retenus et leurs quantités sont ajoutés au commentaire du repas dans Trio, à la suite de ce qui y est déjà écrit. Ils servent aussi à la mémoire des repas.")
+            }
+
+            Section {
+                Toggle("Calibrer les portions estimées", isOn: $calibOn)
+                    .onChange(of: calibOn) { IAPhotoCalib.enabled = calibOn }
+                if calibOn {
+                    Picker("Mode", selection: $calibAuto) {
+                        Text("Auto (appris)").tag(true)
+                        Text("Manuel").tag(false)
+                    }.pickerStyle(.segmented)
+                        .onChange(of: calibAuto) { IAPhotoCalib.auto = calibAuto }
+                    if calibAuto {
+                        let s = IAPhotoCalib.samples
+                        Text(IAPhotoCalib.learned.map { String(format: "Facteur appris ×%.2f sur %d repas", $0, s.count) } ?? "Pas encore assez de repas corrigés (\(s.count)/3), facteur ×1")
+                            .font(.callout)
+                        Button("Reprendre ce facteur en manuel") {
+                            calibManual = IAPhotoCalib.learned ?? 1
+                            IAPhotoCalib.manual = calibManual
+                            calibAuto = false
+                        }
+                    } else {
+                        Stepper(String(format: "Facteur ×%.2f", calibManual), value: $calibManual, in: 0.3 ... 1.5, step: 0.05)
+                            .onChange(of: calibManual) { IAPhotoCalib.manual = calibManual }
+                    }
+                }
+            } header: { Text("Calibration des portions") } footer: {
+                Text("Multiplie la portion vue proposée par l'IA. Auto : médiane de tes corrections sur les 10 derniers repas IA (ce que tu as retenu ÷ ce que l'IA estimait), y compris les corrections faites après coup dans l'historique. Les étiquettes et les poids saisis ne sont pas modifiés. Tu peux toujours changer chaque portion avant de valider.")
             }
 
             IAQuotaSettingsSection(provider: provider)
@@ -423,7 +453,9 @@ enum IAMealCalc {
             }
             return IAPortion(mode: it.unitWeight != nil ? .units : .grams, value: 0)
         }
-        return IAPortion(mode: .pct, value: min(100, max(0, it.eaten_pct ?? 100)))
+        // Portion vue × calibration (apprise sur tes corrections, ou fixée à la main), arrondie à 5 %
+        let pct = min(100, max(0, it.eaten_pct ?? 100)) * IAPhotoCalib.factor
+        return IAPortion(mode: .pct, value: min(150, max(5, (pct / 5).rounded() * 5)))
     }
 
     static func grams(_ it: CarbAIResult.Item, _ p: IAPortion) -> Double? {
@@ -623,6 +655,7 @@ struct CarbPhotoEstimatorView: View {
                             Text(totals.text).bold().monospacedDigit()
                         }
                         if let c = r.confidence { Text("Confiance : \(c)").font(.footnote) }
+                        Text(IAPhotoCalib.label + ". Les portions estimées à vue en tiennent compte.").font(.footnote).foregroundStyle(.secondary)
                         if let n = r.note, !n.isEmpty { Text(n).font(.footnote).foregroundStyle(.secondary) }
                         let t = totals
                         Button(withFatProtein ? "Pré-remplir \(t.text)" : "Pré-remplir \(Int(t.c.rounded())) g de glucides") {

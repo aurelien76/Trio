@@ -51,6 +51,60 @@ enum IAMealLog {
     }
 }
 
+/// Calibration des estimations photo/texte : l'IA surestime ou sous-estime souvent la portion vue.
+/// Auto : médiane du rapport « portion retenue / portion estimée par l'IA » sur les 10 derniers repas
+/// (corrections faites avant de valider ou après coup dans l'historique). Manuel : valeur fixée par l'utilisateur.
+/// Ne touche que les aliments estimés à vue (pas les étiquettes ni les poids saisis).
+enum IAPhotoCalib {
+    private static let d = UserDefaults.standard
+    static var auto: Bool {
+        get { d.object(forKey: "iaplus.calib.auto") as? Bool ?? true }
+        set { d.set(newValue, forKey: "iaplus.calib.auto") }
+    }
+    static var manual: Double {
+        get { d.object(forKey: "iaplus.calib.manual") as? Double ?? 1 }
+        set { d.set(min(1.5, max(0.3, newValue)), forKey: "iaplus.calib.manual") }
+    }
+    static var enabled: Bool {
+        get { d.object(forKey: "iaplus.calib.on") as? Bool ?? true }
+        set { d.set(newValue, forKey: "iaplus.calib.on") }
+    }
+
+    /// Rapport retenu / estimé IA d'un repas, sur les glucides des aliments estimés à vue
+    static func ratio(_ e: IAMealLogEntry) -> Double? {
+        var est = 0.0, kept = 0.0
+        for l in e.lines where l.mode == IAPortionMode.pct.rawValue && !l.item.hasPer100 {
+            let c = l.item.carbs_g ?? 0
+            guard c > 0 else { continue }
+            est += c * min(100, max(0, l.item.eaten_pct ?? 100)) / 100
+            kept += c * l.value / 100
+        }
+        return est >= 5 ? kept / est : nil
+    }
+
+    static var samples: [Double] { IAMealLog.all.suffix(10).compactMap { ratio($0) } }
+
+    static var learned: Double? {
+        let s = samples.sorted()
+        guard s.count >= 3 else { return nil }
+        let m = s.count % 2 == 1 ? s[s.count / 2] : (s[s.count / 2 - 1] + s[s.count / 2]) / 2
+        return min(1.5, max(0.3, m))
+    }
+
+    /// Facteur appliqué à la portion proposée par l'IA
+    static var factor: Double {
+        guard enabled else { return 1 }
+        return auto ? (learned ?? 1) : manual
+    }
+
+    static var label: String {
+        let f = String(format: "×%.2f", factor).replacingOccurrences(of: ".", with: ",")
+        if !enabled { return "Calibration désactivée" }
+        if auto { return learned == nil ? "Calibration auto : pas encore assez de repas (\(samples.count)/3)" : "Calibration auto \(f) (sur \(samples.count) repas)" }
+        return "Calibration manuelle \(f)"
+    }
+}
+
 /// Section ajoutée à l'éditeur de repas de Trio : portions de chaque aliment, totaux recalculés
 struct IAMealEditSection: View {
     let date: Date
