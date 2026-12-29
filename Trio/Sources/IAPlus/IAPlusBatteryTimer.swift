@@ -97,7 +97,10 @@ enum IABatteryTimer {
     static func detectOn(_ k: IABatteryKind) -> Bool { UserDefaults.standard.object(forKey: key(k, "detect")) as? Bool ?? true }
     static func setDetectOn(_ k: IABatteryKind, _ v: Bool) { UserDefaults.standard.set(v, forKey: key(k, "detect")); settingsChanged(k) }
     static func detectPts(_ k: IABatteryKind) -> Int { int(k, "detectPts", k == .riley ? 15 : 6) } // OrangeLink : % plat qui oscille, seuil plus haut
-    private static func jump0(_ k: IABatteryKind) -> Int { detectPts(k) }
+    private static func jump0(_ k: IABatteryKind) -> Int { detectPts(k) * 1000 + (k == .riley ? fullPct() : 0) }
+    /// OrangeLink : niveau considéré comme « plein » après une recharge
+    static func fullPct() -> Int { int(.riley, "fullPct", 95) }
+    static func setFullPct(_ v: Int) { setInt(.riley, "fullPct", v) }
     private static var detectCache: [String: [Date]] = [:]
     static func setDetectPts(_ k: IABatteryKind, _ v: Int) { setInt(k, "detectPts", v) }
 
@@ -128,7 +131,12 @@ enum IABatteryTimer {
             let after = pts[i ... e].map(\.percent)
             guard before.count >= 3, after.count >= 3, let lo = before.min(), let med = median(after),
                   let prevMed = median(Array(before.suffix(3))) else { continue }
-            if med >= lo + jump, pts[i].percent >= prevMed + jump * 0.6 { out.append(t) }
+            if k == .riley {
+                // OrangeLink : le % oscille (70 ↔ 90) sans recharge. Une vraie recharge = retour au niveau plein,
+                // tenu pendant les 2 h suivantes, après être passé nettement en dessous.
+                let full = Double(fullPct())
+                if Double(pts[i].percent) >= full, med >= full, (after.min() ?? 0) >= full - 5, lo <= full - jump { out.append(t) }
+            } else if med >= lo + jump, pts[i].percent >= prevMed + jump * 0.6 { out.append(t) }
         }
         detectCache = [cacheKey: out]
         return out
@@ -136,7 +144,7 @@ enum IABatteryTimer {
 
     /// OrangeLink : suivre les recharges de la pile de la pompe (mêmes piles, changées ensemble).
     /// Par défaut en mode rechargeable, car le % de l'OrangeLink oscille (70 ↔ 90) et fausse la détection.
-    static func followPump() -> Bool { UserDefaults.standard.object(forKey: key(.riley, "followPump")) as? Bool ?? pumpTypeIsRechargeable }
+    static func followPump() -> Bool { UserDefaults.standard.object(forKey: key(.riley, "followPump")) as? Bool ?? false }
     static func setFollowPump(_ v: Bool) { UserDefaults.standard.set(v, forKey: key(.riley, "followPump")); settingsChanged(.riley) }
     /// Source des recharges et durées : la pompe si l'OrangeLink la suit
     static func src(_ k: IABatteryKind) -> IABatteryKind { k == .riley && followPump() ? .pump : k }
@@ -389,6 +397,7 @@ struct IABatteryTimerSection: View {
     @State private var detect = true
     @State private var detectPts = 6
     @State private var follow = false
+    @State private var fullPct = 95
     @State private var dropOn = true
     @State private var dropPts = 5
     @State private var drop: IABatteryTimer.DropState?
@@ -420,7 +429,7 @@ struct IABatteryTimerSection: View {
                     Toggle("Mêmes recharges que la pile de la pompe", isOn: $follow)
                         .onChange(of: follow) { if loaded { IABatteryTimer.setFollowPump(follow); Task { await load(); onChange() } } }
                 } footer: {
-                    Text("Activé : l'OrangeLink reprend la date de recharge, les durées et les seuils appris de la pile de la pompe (piles changées ensemble). Conseillé avec des piles régulées : le % de l'OrangeLink oscille et donne de fausses recharges.")
+                    Text("Activé : l'OrangeLink reprend la date de recharge, les durées et les seuils appris de la pile de la pompe (piles changées ensemble). Désactivé (par défaut) : l'OrangeLink a son propre suivi.")
                 }
             }
 
@@ -486,6 +495,12 @@ struct IABatteryTimerSection: View {
                     if detect {
                         Stepper("Remontée d'au moins \(detectPts) points", value: $detectPts, in: 3 ... 30)
                             .onChange(of: detectPts) { if loaded { IABatteryTimer.setDetectPts(kind, detectPts); Task { await load() } } }
+                        if kind == .riley {
+                            Stepper("Recharge = retour à \(fullPct) % ou plus", value: $fullPct, in: 80 ... 100, step: 5)
+                                .onChange(of: fullPct) { if loaded { IABatteryTimer.setFullPct(fullPct); Task { await load() } } }
+                            Text("Le % de l'OrangeLink oscille sans recharge (ex. 70 ↔ 90). Une recharge n'est retenue que si le niveau revient au moins à ce seuil et y reste 2 h, après être descendu d'au moins le nombre de points réglé. Une seule par 24 h.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     if durations.isEmpty {
                         Text("Pas encore de charge complète trouvée.").font(.caption).foregroundStyle(.secondary)
@@ -599,6 +614,7 @@ struct IABatteryTimerSection: View {
         auto = IABatteryTimer.autoOn(kind)
         detect = IABatteryTimer.detectOn(kind)
         follow = IABatteryTimer.followPump()
+        fullPct = IABatteryTimer.fullPct()
         detectPts = IABatteryTimer.detectPts(kind)
         dropOn = IABatteryTimer.dropOn()
         dropPts = IABatteryTimer.dropPts()
