@@ -47,6 +47,37 @@ enum IARileyBattery {
         }
     }
 
+    private static let discKey = "iaplus.rileyDisconnectedAt"
+    private static let outageKey = "iaplus.rileyOutages"
+
+    /// Coupures courtes de l'OrangeLink : [début, fin] (90 jours)
+    static var outages: [(Date, Date)] {
+        (UserDefaults.standard.array(forKey: outageKey) as? [[Double]] ?? []).compactMap {
+            $0.count == 2 ? (Date(timeIntervalSince1970: $0[0]), Date(timeIntervalSince1970: $0[1])) : nil
+        }
+    }
+
+    static func connectionChanged(_ connected: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        let d = UserDefaults.standard
+        let now = Date().timeIntervalSince1970
+        if !connected {
+            if d.double(forKey: discKey) == 0 { d.set(now, forKey: discKey) }
+            return
+        }
+        let start = d.double(forKey: discKey)
+        guard start > 0 else { return }
+        d.removeObject(forKey: discKey)
+        let gap = now - start
+        guard gap >= 10, gap <= 30 * 60 else { return }
+        var arr = d.array(forKey: outageKey) as? [[Double]] ?? []
+        arr.append([start, now])
+        arr.removeAll { ($0.first ?? 0) < now - 90 * 86400 }
+        d.set(arr, forKey: outageKey)
+        lastRequest = .distantPast // redemander le niveau de pile tout de suite
+    }
+
     static func record(_ pct: Int) {
         lock.lock()
         defer { lock.unlock() }
@@ -68,6 +99,11 @@ enum IARileyBattery {
             if let lvl = note.userInfo?[RileyLinkBluetoothDevice.batteryLevelKey] as? Int, (0 ... 100).contains(lvl) {
                 record(lvl)
             }
+        })
+        // Coupure de connexion courte (10 s à 30 min) = pile probablement retirée puis remise
+        observers.append(nc.addObserver(forName: .DeviceConnectionStateDidChange, object: nil, queue: nil) { note in
+            guard let device = note.object as? RileyLinkBluetoothDevice else { return }
+            connectionChanged(device.isConnected)
         })
         // Le RileyLink signale une fin de session à chaque échange avec la pompe (boucle toutes les 5 min)
         // et des tops d'horloge : on s'en sert pour savoir qu'il est là et lui demander sa pile.

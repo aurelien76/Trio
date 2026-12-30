@@ -1,0 +1,22 @@
+diff --git a/MinimedKit/PumpManager/DoseStore.swift b/MinimedKit/PumpManager/DoseStore.swift
+index e051955..3270edf 100644
+--- a/MinimedKit/PumpManager/DoseStore.swift
++++ b/MinimedKit/PumpManager/DoseStore.swift
+@@ -140,6 +140,17 @@ extension Collection where Element == TimestampedHistoryEvent {
+             case is JournalEntryMealMarkerPumpEvent:
+                 title = LocalizedString("Meal", comment: "Event title for JournalEntryMealMarkerPumpEvent")
+                 break
++            case is BatteryPumpEvent:
++                // Trio IA+ : pile retirée / remise dans la pompe, gardé pour le suivi des piles rechargeables
++                title = "Battery"
++                let key = "iaplus.pumpBatteryEvents"
++                var arr = UserDefaults.standard.array(forKey: key) as? [Double] ?? []
++                let t = event.date.timeIntervalSince1970
++                if !arr.contains(where: { abs($0 - t) < 60 }) {
++                    arr.append(t)
++                    arr = Array(arr.sorted().suffix(60))
++                    UserDefaults.standard.set(arr, forKey: key)
++                }
+             case is JournalEntryPumpLowBatteryPumpEvent:
+                 title = LocalizedString("Low Battery", comment: "Event title for JournalEntryPumpLowBatteryPumpEvent")
+                 break

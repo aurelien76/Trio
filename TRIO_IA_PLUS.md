@@ -94,3 +94,8 @@ Action Raccourcis (et Siri : « Trio photo repas ») qui ouvre Trio sur l'appare
 ## Calibration des portions estimées (photo et texte)
 
 L'IA a tendance à surestimer (ou sous-estimer) la portion vue. Les glucides, lipides et protéines de chaque aliment estimé à vue sont multipliés par un facteur ; le % mangé n'est pas touché (100 % = toute la portion vue). En mode Auto, ce facteur est la médiane de tes corrections sur les 10 derniers repas IA (portion retenue ÷ portion estimée), y compris celles faites ensuite dans l'historique ; il faut au moins 3 repas. En mode Manuel, tu fixes le facteur (×0,30 à ×1,50). Les étiquettes et les poids saisis ne sont jamais modifiés. Réglage dans Réglages IA, Calibration des portions.
+
+## Détection des changements de pile
+
+Pompe : le changement de pile est lu dans l'historique de la pompe Medtronic (événement « pile retirée / remise », petit patch MinimedKit appliqué par le lanceur). Il compte comme une date notée à la main.
+OrangeLink : une coupure de connexion courte (10 s à 30 min) suivie d'un niveau de pile haut (seuil plein moins 10 points) compte comme une recharge. La détection par la remontée du niveau reste en secours.

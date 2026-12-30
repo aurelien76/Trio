@@ -149,10 +149,38 @@ enum IABatteryTimer {
     /// Source des recharges et durées : la pompe si l'OrangeLink la suit
     static func src(_ k: IABatteryKind) -> IABatteryKind { k == .riley && followPump() ? .pump : k }
 
+    /// Changements de pile sûrs : lus dans l'historique de la pompe (pile retirée / remise),
+    /// ou coupure courte de l'OrangeLink suivie d'un niveau haut. Comptent comme une date notée.
+    static func eventDates(_ k: IABatteryKind) -> [Date] {
+        var out: [Date] = []
+        if k == .pump {
+            let raw = (UserDefaults.standard.array(forKey: "iaplus.pumpBatteryEvents") as? [Double] ?? []).sorted()
+            for t in raw { // pile retirée puis remise : une seule recharge (la dernière du groupe de 30 min)
+                let d = Date(timeIntervalSince1970: t)
+                if let l = out.last, d.timeIntervalSince(l) < 30 * 60 { out[out.count - 1] = d } else { out.append(d) }
+            }
+        } else {
+            let pts = IARileyBattery.points
+            let high = Double(fullPct() - 10)
+            for (_, end) in IARileyBattery.outages {
+                let after = pts.filter { $0.date >= end && $0.date <= end.addingTimeInterval(2 * 3600) }.map(\.percent)
+                if let m = after.max(), m >= high { out.append(end) }
+            }
+        }
+        return out
+    }
+
+    /// Dates sûres : notées à la main + lues dans l'historique / coupure
+    static func exactDates(_ k: IABatteryKind) -> [Date] {
+        var all = (IABatteryMarkers.dates(k) + eventDates(k)).sorted()
+        all = all.reduce(into: [Date]()) { acc, d in if let l = acc.last, d.timeIntervalSince(l) < 6 * 3600 { acc[acc.count - 1] = d } else { acc.append(d) } }
+        return all
+    }
+
     /// Date de la dernière recharge : notée à la main, détectée dans l'historique, ou remontée de l'OrangeLink
     static func chargeDate(_ k: IABatteryKind) async -> Date? {
         if src(k) != k { return await chargeDate(src(k)) }
-        let manual = IABatteryMarkers.dates(k).last
+        let manual = exactDates(k).last
         let detected = await detectedRecharges(k).last
         // Le début de segment de l'analyse % n'est plus utilisé : avec une pile régulée (% presque plat),
         // la moindre variation le remettait à zéro (« 0.0 j »). Seules une vraie remontée ou une date notée comptent.
@@ -171,7 +199,7 @@ enum IABatteryTimer {
     /// Durées des charges précédentes : recharges notées et détectées, y compris dans le passé
     static func previousDurations(_ k: IABatteryKind) async -> [Span] {
         if src(k) != k { return await previousDurations(src(k)) }
-        let manuals = IABatteryMarkers.dates(k)
+        let manuals = exactDates(k)
         var starts: [(Date, Bool)] = manuals.map { ($0, false) }
         // détections dans les 24 h qui suivent une date notée à la main : ignorées (la date notée l'emporte)
         starts += await detectedRecharges(k).filter { d in !manuals.contains { d >= $0 && d.timeIntervalSince($0) <= 24 * 3600 } }.map { ($0, true) }

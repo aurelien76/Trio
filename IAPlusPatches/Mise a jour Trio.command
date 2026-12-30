@@ -73,6 +73,16 @@ graft() {
                 echo "⚠️  Patch pile rechargeable non appliqué (MinimedKit a changé) : le suivi en jours reste disponible dans la fiche de la pile."
             fi
         fi
+        # Changement de pile lu dans l'historique de la pompe (détection fiable des recharges)
+        if [ -f IAPlusPatches/MinimedKit-pile-evenement.patch ] && [ -d MinimedKit ]; then
+            if git -C MinimedKit apply --reverse --check ../IAPlusPatches/MinimedKit-pile-evenement.patch 2>/dev/null; then
+                echo "✅ Lecture des changements de pile déjà présente."
+            elif git -C MinimedKit apply --check ../IAPlusPatches/MinimedKit-pile-evenement.patch 2>/dev/null; then
+                git -C MinimedKit apply ../IAPlusPatches/MinimedKit-pile-evenement.patch && echo "✅ Changements de pile lus dans l'historique de la pompe."
+            else
+                echo "⚠️  Patch changement de pile non appliqué (MinimedKit a changé) : détection par le niveau seulement."
+            fi
+        fi
     else
         echo
         echo "❌ Trio IA+ n'a pas pu être ajouté : cette version de Trio a modifié les mêmes lignes."
