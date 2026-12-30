@@ -107,9 +107,9 @@ struct CarbAIResult: Decodable {
         let image: Int?
         let box: [Double]? // [x_min, y_min, x_max, y_max] en fraction 0-1 de l'image
         let kind: String? // plat, emballage, etiquette
-        let carbs_g: Double?
-        let fat_g: Double?
-        let protein_g: Double?
+        var carbs_g: Double?
+        var fat_g: Double?
+        var protein_g: Double?
         let per100_carbs: Double?
         let per100_fat: Double?
         let per100_protein: Double?
@@ -121,6 +121,8 @@ struct CarbAIResult: Decodable {
         let eaten_pct: Double?
         let source: String?
         let question: String?
+        /// Calibration appliquée aux valeurs de cet aliment (estimé à vue) ; nil = valeurs brutes de l'IA
+        var calib: Double?
 
         var hasPer100: Bool { (per100_carbs ?? -1) >= 0 && kind != "plat" }
         var unitWeight: Double? {
@@ -130,7 +132,7 @@ struct CarbAIResult: Decodable {
         }
     }
 
-    let items: [Item]
+    var items: [Item]
     let confidence: String?
     let note: String?
 }
@@ -330,7 +332,7 @@ struct CarbAISettingsView: View {
                     }
                 }
             } header: { Text("Calibration des portions") } footer: {
-                Text("Multiplie la portion vue proposée par l'IA. Auto : médiane de tes corrections sur les 10 derniers repas IA (ce que tu as retenu ÷ ce que l'IA estimait), y compris les corrections faites après coup dans l'historique. Les étiquettes et les poids saisis ne sont pas modifiés. Tu peux toujours changer chaque portion avant de valider.")
+                Text("Multiplie les glucides, lipides et protéines des aliments estimés à vue (le % mangé n'est pas touché). Auto : médiane de tes corrections sur les 10 derniers repas IA (ce que tu as retenu ÷ ce que l'IA estimait), y compris les corrections faites après coup dans l'historique. Les étiquettes et les poids saisis ne sont pas modifiés. Tu peux toujours changer chaque portion avant de valider.")
             }
 
             IAQuotaSettingsSection(provider: provider)
@@ -453,9 +455,7 @@ enum IAMealCalc {
             }
             return IAPortion(mode: it.unitWeight != nil ? .units : .grams, value: 0)
         }
-        // Portion vue × calibration (apprise sur tes corrections, ou fixée à la main), arrondie à 5 %
-        let pct = min(100, max(0, it.eaten_pct ?? 100)) * IAPhotoCalib.factor
-        return IAPortion(mode: .pct, value: min(150, max(5, (pct / 5).rounded() * 5)))
+        return IAPortion(mode: .pct, value: min(100, max(0, it.eaten_pct ?? 100)))
     }
 
     static func grams(_ it: CarbAIResult.Item, _ p: IAPortion) -> Double? {
@@ -655,7 +655,7 @@ struct CarbPhotoEstimatorView: View {
                             Text(totals.text).bold().monospacedDigit()
                         }
                         if let c = r.confidence { Text("Confiance : \(c)").font(.footnote) }
-                        Text(IAPhotoCalib.label + ". Les portions estimées à vue en tiennent compte.").font(.footnote).foregroundStyle(.secondary)
+                        Text(IAPhotoCalib.label + ". Valeurs des aliments estimés à vue déjà multipliées, le % mangé reste le tien.").font(.footnote).foregroundStyle(.secondary)
                         if let n = r.note, !n.isEmpty { Text(n).font(.footnote).foregroundStyle(.secondary) }
                         let t = totals
                         Button(withFatProtein ? "Pré-remplir \(t.text)" : "Pré-remplir \(Int(t.c.rounded())) g de glucides") {
@@ -872,7 +872,21 @@ struct CarbPhotoEstimatorView: View {
         errorText = nil
         defer { isLoading = false }
         do {
-            let r = try await CarbAIService.estimate(images: images, hint: hint)
+            var r = try await CarbAIService.estimate(images: images, hint: hint)
+            // Calibration : les glucides, lipides et protéines des aliments estimés à vue sont multipliés par le facteur.
+            // Le « % mangé » reste celui de l'IA (100 % = tu manges toute la portion vue).
+            let f = IAPhotoCalib.factor
+            if f != 1 {
+                r.items = r.items.map { it in
+                    guard !it.hasPer100 else { return it }
+                    var x = it
+                    x.carbs_g = it.carbs_g.map { $0 * f }
+                    x.fat_g = it.fat_g.map { $0 * f }
+                    x.protein_g = it.protein_g.map { $0 * f }
+                    x.calib = f
+                    return x
+                }
+            }
             result = r
             included = Set(r.items.indices)
             portions = [:]

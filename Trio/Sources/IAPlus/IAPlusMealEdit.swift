@@ -76,7 +76,9 @@ enum IAPhotoCalib {
         for l in e.lines where l.mode == IAPortionMode.pct.rawValue && !l.item.hasPer100 {
             let c = l.item.carbs_g ?? 0
             guard c > 0 else { continue }
-            est += c * min(100, max(0, l.item.eaten_pct ?? 100)) / 100
+            // c est déjà multiplié par la calibration utilisée : on revient à l'estimation brute de l'IA
+            let raw = c / max(0.1, l.item.calib ?? 1)
+            est += raw * min(100, max(0, l.item.eaten_pct ?? 100)) / 100
             kept += c * l.value / 100
         }
         return est >= 5 ? kept / est : nil
