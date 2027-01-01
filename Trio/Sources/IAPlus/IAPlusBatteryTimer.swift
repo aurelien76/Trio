@@ -473,7 +473,12 @@ struct IABatteryTimerSection: View {
                 Section("Depuis la recharge") {
                     if let charge {
                         let age = Date().timeIntervalSince(charge) / 86400
-                        let lvl = IABatteryTimer.level(kind, ageDays: age)
+                        let dropped = kind == .pump && dropOn && drop?.detectedAt != nil
+                        let lvl = dropped ? 2 : IABatteryTimer.level(kind, ageDays: age)
+                        if dropped, let d = drop?.detectedAt {
+                            Label("Baisse inhabituelle du niveau depuis le \(IAFormat.dayTime.string(from: d)) : recharge conseillée (détail plus bas).", systemImage: "exclamationmark.triangle.fill")
+                                .font(.callout).foregroundStyle(IABatteryTimer.color(.pump, 2))
+                        }
                         HStack {
                             Text("Rechargée le")
                             Spacer()
